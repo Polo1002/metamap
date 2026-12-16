@@ -1,0 +1,25 @@
+# Dépendances et compilation
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environnement local
+.env
+.env.*
+*.local
+
+# Système
+.DS_Store
+Thumbs.db
+
+# Éditeurs
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Sauvegarde locale de la version d'origine (non versionnée)
+.original-gemini/
+
+# Configuration locale de Claude Code
+.claude/

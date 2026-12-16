@@ -1,36 +1,111 @@
+export type MediaKind = 'image' | 'video';
+
+/** Un fichier choisi par l'utilisateur, avec son chemin relatif complet (dossier racine compris). */
+export interface SourceFile {
+  file: File;
+  path: string;
+}
+
+export interface MediaItem {
+  /** Chemin relatif normalisé, par exemple « Photos/2023/IMG_0001.HEIC ». Sert d'identifiant stable. */
+  id: string;
+  /** Dossier racine chargé, par exemple « Photos ». */
+  root: string;
+  /** Dossier parent, par exemple « Photos/2023 ». */
+  dir: string;
+  file: File;
+  name: string;
+  /** Extension en minuscules, sans le point. */
+  ext: string;
+  kind: MediaKind;
+  /** Date de prise de vue si elle est connue, sinon date de modification du fichier. */
+  date: Date;
+  hasCaptureDate: boolean;
+  size: number;
+  lastModified: number;
+  /** Dimensions telles qu'affichées (rotation EXIF appliquée). 0 si inconnues. */
+  width: number;
+  height: number;
+  make?: string;
+  model?: string;
+  lens?: string;
+  /** Réglages de prise de vue lisibles, par exemple ["f/1,8", "1/120 s", "ISO 50"]. */
+  settings: string[];
+  duration?: number;
+  fps?: number;
+  codec?: string;
+  lat?: number;
+  lon?: number;
+  description?: string;
+  metadataCount: number;
+}
+
 export interface Album {
   id: string;
   name: string;
-  mediaIds: Set<string>;
+  mediaIds: string[];
+  createdAt?: number;
 }
 
-export interface LoadedFolder {
-  id: string; // Used to identify root directory
-  name: string; // Same as id in our case (the webkit relative path root)
-  fileCount: number;
-  addedAt: Date;
-  size: number;
-}
+export type CoreViewId =
+  | 'all'
+  | 'folders'
+  | 'recent'
+  | 'favorites'
+  | 'screenshots'
+  | 'places'
+  | 'photos'
+  | 'videos'
+  | 'trash';
 
-export type TabSection = 'main' | 'collections' | 'bottom';
+export type AlbumViewId = `album:${string}`;
+export type ViewId = CoreViewId | 'settings' | AlbumViewId;
 
-export interface TabConfig {
-  id: string;
-  label: string;
-  iconName: string;
-  section: TabSection;
+export type NavSection = 'main' | 'collections' | 'bottom';
+
+export interface NavItemConfig {
+  id: CoreViewId;
+  section: NavSection;
   visible: boolean;
-  locked: boolean;
 }
 
-export const DEFAULT_TAB_CONFIG: TabConfig[] = [
-  { id: 'all', label: 'Photos & Vidéos', iconName: 'image', section: 'main', visible: true, locked: true },
-  { id: 'folders', label: 'Dossiers', iconName: 'folder', section: 'main', visible: true, locked: false },
-  { id: 'recent', label: 'Récemment ajoutées', iconName: 'clock', section: 'collections', visible: true, locked: false },
-  { id: 'favorites', label: 'Favoris', iconName: 'star', section: 'collections', visible: true, locked: false },
-  { id: 'screenshots', label: "Captures d'écran", iconName: 'monitor', section: 'collections', visible: true, locked: false },
-  { id: 'places', label: 'Lieux', iconName: 'map', section: 'collections', visible: true, locked: false },
-  { id: 'photos', label: 'Photos', iconName: 'image', section: 'collections', visible: true, locked: false },
-  { id: 'videos', label: 'Vidéos', iconName: 'film', section: 'collections', visible: true, locked: false },
-  { id: 'trash', label: 'Corbeille', iconName: 'trash2', section: 'bottom', visible: true, locked: false },
-];
+export type ThemeMode = 'auto' | 'light' | 'dark';
+export type MapStyle = 'fr' | 'osm';
+
+export type SortOption =
+  | 'date-desc'
+  | 'date-asc'
+  | 'name-asc'
+  | 'name-desc'
+  | 'size-desc'
+  | 'size-asc'
+  | 'camera'
+  | 'location'
+  | 'type';
+
+export interface BadgeSettings {
+  quality: boolean;
+  location: boolean;
+  metadata: boolean;
+}
+
+export interface Settings {
+  theme: ThemeMode;
+  mapStyle: MapStyle;
+  placeNames: boolean;
+  badges: BadgeSettings;
+  sort: SortOption;
+  nav: NavItemConfig[];
+}
+
+export interface FolderInfo {
+  name: string;
+  addedAt: number;
+}
+
+export interface ImportStatus {
+  folder: string;
+  current: number;
+  total: number;
+  queued: number;
+}

@@ -1,52 +1,247 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-.custom-leaflet-marker {
-  background: transparent;
-  border: none;
+/*
+ * Jetons de design. Les couleurs sont des variables CSS : le mode sombre les redéfinit
+ * plus bas, et toutes les classes Tailwind (bg-paper, text-ink…) suivent automatiquement.
+ */
+@theme {
+  --font-sans: "Barlow", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Barlow Semi Condensed", "Barlow", ui-sans-serif, system-ui, sans-serif;
+
+  --color-paper: #f6f7f4;
+  --color-surface: #ffffff;
+  --color-surface-2: #eef1ec;
+  --color-surface-3: #e3e8e2;
+  --color-ink: #18201d;
+  --color-muted: #66706b;
+  --color-faint: #8f9893;
+  --color-line: #dce1dc;
+  --color-line-strong: #c3cac4;
+  --color-accent: #2156c5;
+  --color-accent-strong: #1a46a3;
+  --color-accent-soft: #e4ecfb;
+  --color-on-accent: #ffffff;
+  --color-pin: #d9452b;
+  --color-pin-soft: #fbe6e1;
+  --color-danger: #b8322a;
+  --color-danger-soft: #f9e3e1;
+  --color-success: #2f7d55;
+  --color-tile: #e7ebe6;
+
+  --animate-fade-in: fade-in 160ms ease-out;
+  --animate-scale-in: scale-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  --animate-slide-up: slide-up 220ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  --animate-slide-in-right: slide-in-right 240ms cubic-bezier(0.2, 0.9, 0.3, 1);
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes scale-in {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes slide-up {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes slide-in-right {
+    from { transform: translateX(100%); }
+    to { transform: translateX(0); }
+  }
 }
-.photo-marker {
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
-  border: 3px solid white;
-  box-shadow: 0 4px 8px rgba(0,0,0,0.3);
-  background-size: cover;
-  background-position: center;
+
+.dark {
+  --color-paper: #121614;
+  --color-surface: #1a1f1d;
+  --color-surface-2: #222826;
+  --color-surface-3: #2c3330;
+  --color-ink: #e7ece9;
+  --color-muted: #98a39d;
+  --color-faint: #707a75;
+  --color-line: #2b332f;
+  --color-line-strong: #3a443f;
+  --color-accent: #6e9bf5;
+  --color-accent-strong: #8db1fa;
+  --color-accent-soft: #1d2a44;
+  --color-on-accent: #0d1b36;
+  --color-pin: #f0654a;
+  --color-pin-soft: #3a211b;
+  --color-danger: #f07167;
+  --color-danger-soft: #3b1f1d;
+  --color-success: #5fbf8a;
+  --color-tile: #202624;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-paper font-sans text-[15px] leading-normal text-ink;
+    font-feature-settings: "tnum" 1;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-accent-soft);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Les groupes du mois hors écran ne sont pas mis en page : défilement fluide même avec des milliers de photos. */
+.gallery-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
+}
+
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+/* Curseurs de réglage */
+input[type="range"].range {
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-line-strong);
+}
+input[type="range"].range::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  border: 2px solid var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+input[type="range"].range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  border: 2px solid var(--color-surface);
+}
+
+/* --- Carte (Leaflet) ------------------------------------------------------ */
+
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: var(--color-surface-2);
+}
+
+.dark .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.7);
+}
+
+.leaflet-control-attribution {
+  font-size: 11px;
+}
+.dark .leaflet-control-attribution {
+  background: rgb(26 31 29 / 0.85) !important;
+  color: var(--color-muted);
+}
+.dark .leaflet-control-attribution a {
+  color: var(--color-accent);
+}
+
+.leaflet-bar a {
+  color: var(--color-ink) !important;
+  background: var(--color-surface) !important;
+  border-color: var(--color-line) !important;
+}
+
+.photo-pin {
+  background: transparent;
+  border: 0;
+}
+
+.photo-pin__frame {
   position: relative;
-  transition: transform 0.2s;
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  background: var(--color-surface-3);
+  border: 3px solid #ffffff;
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.28);
+  transition: transform 150ms ease;
 }
-.photo-marker:hover {
-  transform: scale(1.1);
-  z-index: 1000;
-}
-.photo-marker-badge {
+
+.photo-pin__frame::after {
+  /* Pointe de l'épingle, sous la vignette */
+  content: "";
   position: absolute;
-  top: -8px;
-  right: -8px;
-  background: #0b57d0;
-  color: white;
-  font-size: 12px;
-  font-weight: bold;
-  padding: 2px 6px;
-  border-radius: 12px;
-  border: 2px solid white;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+  left: 50%;
+  bottom: -9px;
+  width: 12px;
+  height: 12px;
+  background: #ffffff;
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 0 0 3px 0;
+  box-shadow: 3px 3px 6px rgb(0 0 0 / 0.12);
+  z-index: -1;
 }
 
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
+.photo-pin__frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 7px;
 }
 
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
+.photo-pin:hover .photo-pin__frame,
+.photo-pin:focus-visible .photo-pin__frame {
+  transform: translateY(-2px) scale(1.06);
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: rgba(156, 163, 175, 0.5);
-  border-radius: 20px;
+.photo-pin__count {
+  position: absolute;
+  top: -9px;
+  right: -11px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: var(--color-pin);
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  font: 600 12px/18px var(--font-sans);
+  text-align: center;
+  font-feature-settings: "tnum" 1;
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(107, 114, 128, 0.8);
+.location-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-pin);
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 0 6px rgb(217 69 43 / 0.25);
 }

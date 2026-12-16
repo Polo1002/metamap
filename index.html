@@ -1,19 +1,27 @@
 <!doctype html>
-<html lang="en">
+<html lang="fr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>MetaMap - Affiche tes photos sur PC</title>
-    <meta name="description" content="Une galerie de médias performante avec carte interactive et analyse des métadonnées." />
-    <meta property="og:title" content="MetaMap - Affiche tes photos sur PC" />
-    <meta property="og:description" content="Une galerie de médias performante avec carte interactive et analyse des métadonnées." />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#F6F7F4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121614" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="Galerie photo et vidéo locale avec carte des lieux et analyse des métadonnées. Vos fichiers restent sur votre ordinateur." />
+    <title>MetaMap</title>
+    <script>
+      // Applique le thème avant le premier affichage pour éviter un flash clair en mode sombre.
+      (function () {
+        try {
+          var settings = JSON.parse(localStorage.getItem('metamap_settings') || 'null');
+          var mode = (settings && settings.theme) || 'auto';
+          var dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (dark) document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,0 +1,127 @@
+import type { CoreViewId, MapStyle, NavItemConfig, NavSection, Settings, SortOption, ThemeMode } from '../types';
+import { readStored } from './storage';
+
+export const NAV_LABELS: Record<CoreViewId, string> = {
+  all: 'Photos et vidéos',
+  folders: 'Dossiers',
+  recent: '30 derniers jours',
+  favorites: 'Favoris',
+  screenshots: "Captures d'écran",
+  places: 'Lieux',
+  photos: 'Photos',
+  videos: 'Vidéos',
+  trash: 'Corbeille',
+};
+
+/** Onglets toujours visibles, qu'on ne peut pas masquer. */
+export const LOCKED_VIEWS: ReadonlySet<CoreViewId> = new Set(['all']);
+
+export const DEFAULT_NAV: NavItemConfig[] = [
+  { id: 'all', section: 'main', visible: true },
+  { id: 'places', section: 'main', visible: true },
+  { id: 'folders', section: 'main', visible: true },
+  { id: 'favorites', section: 'collections', visible: true },
+  { id: 'recent', section: 'collections', visible: true },
+  { id: 'photos', section: 'collections', visible: true },
+  { id: 'videos', section: 'collections', visible: true },
+  { id: 'screenshots', section: 'collections', visible: true },
+  { id: 'trash', section: 'bottom', visible: true },
+];
+
+export const NAV_SECTION_LABELS: Record<NavSection, string> = {
+  main: 'Bibliothèque',
+  collections: 'Collections',
+  bottom: 'Autres',
+};
+
+export const SORT_LABELS: Record<SortOption, string> = {
+  'date-desc': 'Plus récentes',
+  'date-asc': 'Plus anciennes',
+  'name-asc': 'Nom (A → Z)',
+  'name-desc': 'Nom (Z → A)',
+  'size-desc': 'Plus lourdes',
+  'size-asc': 'Plus légères',
+  camera: 'Appareil',
+  location: 'Lieu (nord → sud)',
+  type: 'Format de fichier',
+};
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: 'auto',
+  mapStyle: 'fr',
+  placeNames: true,
+  badges: { quality: true, location: true, metadata: true },
+  sort: 'date-desc',
+  nav: DEFAULT_NAV,
+};
+
+const THEMES: ThemeMode[] = ['auto', 'light', 'dark'];
+const MAP_STYLES: MapStyle[] = ['fr', 'osm'];
+const SECTIONS: NavSection[] = ['main', 'collections', 'bottom'];
+const VIEW_IDS = new Set<string>(Object.keys(NAV_LABELS));
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const pick = <T,>(value: unknown, allowed: readonly T[], fallback: T): T =>
+  allowed.includes(value as T) ? (value as T) : fallback;
+
+const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
+
+/**
+ * Ordre et visibilité des onglets, complétés avec les valeurs par défaut :
+ * un onglet ajouté dans une nouvelle version apparaît même si la configuration est ancienne.
+ */
+export function normalizeNav(value: unknown): NavItemConfig[] {
+  if (!Array.isArray(value)) return DEFAULT_NAV;
+  const seen = new Set<string>();
+  const result: NavItemConfig[] = [];
+  for (const entry of value) {
+    if (!isObject(entry) || typeof entry.id !== 'string' || !VIEW_IDS.has(entry.id) || seen.has(entry.id)) continue;
+    const id = entry.id as CoreViewId;
+    const fallback = DEFAULT_NAV.find((item) => item.id === id)!;
+    seen.add(id);
+    result.push({
+      id,
+      section: pick(entry.section, SECTIONS, fallback.section),
+      visible: LOCKED_VIEWS.has(id) ? true : bool(entry.visible, true),
+    });
+  }
+  for (const item of DEFAULT_NAV) if (!seen.has(item.id)) result.push(item);
+  return result;
+}
+
+export function normalizeSettings(value: unknown): Settings {
+  if (!isObject(value)) return DEFAULT_SETTINGS;
+  const badges = isObject(value.badges) ? value.badges : {};
+  return {
+    theme: pick(value.theme, THEMES, DEFAULT_SETTINGS.theme),
+    mapStyle: pick(value.mapStyle, MAP_STYLES, DEFAULT_SETTINGS.mapStyle),
+    placeNames: bool(value.placeNames, DEFAULT_SETTINGS.placeNames),
+    badges: {
+      quality: bool(badges.quality, true),
+      location: bool(badges.location, true),
+      metadata: bool(badges.metadata, true),
+    },
+    sort: pick(value.sort, Object.keys(SORT_LABELS) as SortOption[], DEFAULT_SETTINGS.sort),
+    nav: normalizeNav(value.nav),
+  };
+}
+
+/** Charge les réglages, en reprenant ceux de la première version de MetaMap s'il en existe. */
+export function loadSettings(): Settings {
+  const stored = readStored<unknown>('settings', null);
+  if (stored) return normalizeSettings(stored);
+
+  const legacy = {
+    theme: readStored<unknown>('theme', undefined),
+    mapStyle: readStored<unknown>('mapLanguage', undefined) === 'en' ? 'osm' : 'fr',
+    badges: {
+      quality: readStored<unknown>('showQualityBadges', undefined),
+      location: readStored<unknown>('showLocationMissingBadge', undefined),
+      metadata: readStored<unknown>('showMetaMissingBadge', undefined),
+    },
+    nav: readStored<unknown>('tabConfig', undefined),
+  };
+  return normalizeSettings(legacy);
+}

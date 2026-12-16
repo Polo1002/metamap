@@ -1,0 +1,159 @@
+import { ArrowDownUp, CheckSquare, FolderPlus, Menu as MenuIcon, Search, X } from 'lucide-react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import type { ImportStatus, SortOption } from '../types';
+import { formatNumber } from '../lib/format';
+import { SORT_LABELS } from '../lib/settings';
+import { Button, IconButton } from './ui/Button';
+
+interface FolderPickerProps {
+  onFiles: (files: FileList) => void;
+  inputRef: RefObject<HTMLInputElement | null>;
+}
+
+/** Champ caché de sélection de dossier (attribut non standard webkitdirectory, pris en charge partout). */
+export function FolderPicker({ onFiles, inputRef }: FolderPickerProps) {
+  useEffect(() => {
+    inputRef.current?.setAttribute('webkitdirectory', '');
+    inputRef.current?.setAttribute('directory', '');
+  }, [inputRef]);
+
+  return (
+    <input
+      ref={inputRef}
+      type="file"
+      multiple
+      hidden
+      onChange={(event) => {
+        if (event.target.files && event.target.files.length > 0) onFiles(event.target.files);
+        // Permet de choisir à nouveau le même dossier.
+        event.target.value = '';
+      }}
+    />
+  );
+}
+
+export function ImportProgress({ status, onCancel }: { status: ImportStatus; onCancel: () => void }) {
+  const percent = status.total > 0 ? (status.current / status.total) * 100 : 0;
+  return (
+    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-line bg-surface py-1 pr-1 pl-3" role="status">
+      <div className="min-w-0">
+        <p className="truncate text-sm leading-tight font-medium text-ink">Lecture de « {status.folder} »</p>
+        <p className="text-[13px] leading-tight text-muted tabular-nums">
+          {formatNumber(status.current, 0)} sur {formatNumber(status.total, 0)}
+          {status.queued > 0 && `, ${status.queued} en attente`}
+        </p>
+      </div>
+      <div className="hidden h-1.5 w-28 overflow-hidden rounded-full bg-surface-3 sm:block" aria-hidden>
+        <div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${percent}%` }} />
+      </div>
+      <IconButton label="Annuler l'import" onClick={onCancel} className="size-8">
+        <X />
+      </IconButton>
+    </div>
+  );
+}
+
+interface TopBarProps {
+  title: ReactNode;
+  query: string;
+  onQueryChange: (query: string) => void;
+  showSearch: boolean;
+  sort: SortOption;
+  onSortChange: (sort: SortOption) => void;
+  showSort: boolean;
+  canSelect: boolean;
+  onStartSelection: () => void;
+  onAddFolder: () => void;
+  onOpenMenu: () => void;
+  importStatus: ImportStatus | null;
+  onCancelImport: () => void;
+}
+
+export default function TopBar(props: TopBarProps) {
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // « / » place le curseur dans la recherche, comme sur la plupart des applications.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (event.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(target.tagName) && !target.isContentEditable) {
+        event.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
+      <IconButton label="Ouvrir la navigation" onClick={props.onOpenMenu} className="lg:hidden">
+        <MenuIcon />
+      </IconButton>
+
+      <div className={`min-w-0 shrink-0 truncate font-display text-xl font-semibold tracking-tight ${props.showSearch ? 'w-52 max-xl:hidden' : 'max-sm:hidden'}`}>
+        {props.title}
+      </div>
+
+      {props.showSearch ? (
+        <label className="flex h-10 max-w-xl min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent">
+          <Search className="size-4 shrink-0 text-faint" aria-hidden />
+          <input
+            ref={searchRef}
+            type="search"
+            value={props.query}
+            onChange={(event) => props.onQueryChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                props.onQueryChange('');
+                event.currentTarget.blur();
+              }
+            }}
+            placeholder="Rechercher : nom, dossier, mois, appareil, format…"
+            aria-label="Rechercher dans la bibliothèque"
+            className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden"
+          />
+          {props.query && (
+            <button type="button" aria-label="Effacer la recherche" onClick={() => props.onQueryChange('')} className="rounded p-0.5 text-faint hover:text-ink">
+              <X className="size-4" />
+            </button>
+          )}
+        </label>
+      ) : (
+        <div className="flex-1" />
+      )}
+
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {props.importStatus && <ImportProgress status={props.importStatus} onCancel={props.onCancelImport} />}
+
+        {props.showSort && (
+          <label className="relative hidden items-center md:flex" title="Trier">
+            <ArrowDownUp className="pointer-events-none absolute left-2.5 size-4 text-faint" aria-hidden />
+            <select
+              value={props.sort}
+              onChange={(event) => props.onSortChange(event.target.value as SortOption)}
+              aria-label="Trier par"
+              className="h-9 appearance-none rounded-lg border border-transparent bg-transparent pr-3 pl-8 text-[15px] text-ink hover:bg-surface-2 focus:border-accent focus:outline-none"
+            >
+              {(Object.keys(SORT_LABELS) as SortOption[]).map((option) => (
+                <option key={option} value={option}>
+                  {SORT_LABELS[option]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {props.canSelect && (
+          <IconButton label="Sélectionner des éléments" onClick={props.onStartSelection}>
+            <CheckSquare />
+          </IconButton>
+        )}
+
+        <Button variant="primary" icon={<FolderPlus className="size-[18px]" />} onClick={props.onAddFolder} title="Ajouter un dossier">
+          <span className={props.importStatus ? 'hidden' : 'max-sm:hidden'}>Ajouter un dossier</span>
+        </Button>
+      </div>
+    </div>
+  );
+}

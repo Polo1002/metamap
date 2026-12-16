@@ -1,23 +1,48 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
-import App from './App.tsx';
+import '@fontsource/barlow/400.css';
+import '@fontsource/barlow/500.css';
+import '@fontsource/barlow/600.css';
+import '@fontsource/barlow-semi-condensed/500.css';
+import '@fontsource/barlow-semi-condensed/600.css';
 import './index.css';
-import { ErrorBoundary } from 'react-error-boundary';
 
-function ErrorFallback({error, resetErrorBoundary}: {error: Error, resetErrorBoundary: () => void}) {
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ErrorBoundary } from 'react-error-boundary';
+import App from './App';
+import { DialogProvider } from './components/ui/Dialog';
+import { ToasterProvider } from './components/ui/Toaster';
+
+function CrashScreen({ error }: { error: unknown }) {
   return (
-    <div role="alert" className="flex flex-col items-center justify-center min-h-screen bg-gray-50 text-gray-900 font-sans p-6">
-      <h2 className="text-2xl font-bold mb-4">Something went wrong</h2>
-      <pre className="text-sm bg-gray-100 p-4 rounded-md border text-red-600 mb-6 max-w-2xl overflow-auto whitespace-pre-wrap">{error.message}</pre>
-      <button onClick={resetErrorBoundary} className="bg-blue-600 text-white px-6 py-2 rounded font-medium hover:bg-blue-700 transition">Try again</button>
+    <div role="alert" className="flex min-h-screen items-center justify-center p-6">
+      <div className="max-w-lg">
+        <h1 className="font-display text-3xl font-semibold tracking-tight">MetaMap s’est arrêté de façon inattendue</h1>
+        <p className="mt-3 leading-relaxed text-muted">
+          Rechargez la page pour repartir. Vos favoris, albums et réglages sont conservés ; il faudra seulement rouvrir vos dossiers.
+        </p>
+        <pre className="mt-5 max-h-48 overflow-auto rounded-lg border border-line bg-surface p-3 text-sm whitespace-pre-wrap text-danger">
+          {error instanceof Error ? error.message : String(error)}
+        </pre>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="mt-5 h-10 rounded-lg bg-accent px-4 font-medium text-on-accent hover:bg-accent-strong"
+        >
+          Recharger la page
+        </button>
+      </div>
     </div>
-  )
+  );
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary FallbackComponent={ErrorFallback}>
-      <App />
+    <ErrorBoundary FallbackComponent={CrashScreen}>
+      <ToasterProvider>
+        <DialogProvider>
+          <App />
+        </DialogProvider>
+      </ToasterProvider>
     </ErrorBoundary>
   </StrictMode>,
 );

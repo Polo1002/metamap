@@ -1,228 +1,244 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { MediaItem, generateThumbnail } from '../lib/media';
-import { Play, Star, CheckCircle2 } from 'lucide-react';
+import { Check, ImageOff, MapPinOff, Play, Star } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import type { BadgeSettings, MediaItem } from '../types';
+import { useInView } from '../hooks/useInView';
+import { formatCount, formatDuration } from '../lib/format';
+import { FEW_METADATA_THRESHOLD, hasLocation, qualityOf, type ItemGroup } from '../lib/library';
+import { getThumbnail, peekThumbnail, type Thumbnail } from '../lib/thumbnails';
 import { cn } from '../lib/utils';
 
-interface GalleryItemProps {
-  photo: MediaItem;
-  globalIndex: number;
-  isSelected: boolean;
-  selectionMode: boolean;
-  onSelect: (index: number) => void;
-  onToggleSelect: (id: string) => void;
-  showQualityBadges?: boolean;
-  showLocationMissingBadge?: boolean;
-  showMetaMissingBadge?: boolean;
+export interface SelectGesture {
+  shiftKey: boolean;
 }
 
-const GalleryItem = ({ photo, globalIndex, isSelected, selectionMode, onSelect, onToggleSelect, showQualityBadges = true, showLocationMissingBadge = true, showMetaMissingBadge = true }: GalleryItemProps) => {
-  const [inView, setInView] = useState(false);
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+interface TileProps {
+  item: MediaItem;
+  favorite: boolean;
+  selecting: boolean;
+  selected: boolean;
+  badges: BadgeSettings;
+  rowHeight: number;
+  onOpen: (item: MediaItem) => void;
+  onToggleSelect: (item: MediaItem, gesture: SelectGesture) => void;
+}
+
+function useThumbnail(item: MediaItem, visible: boolean) {
+  const [state, setState] = useState<{ key: MediaItem; thumbnail: Thumbnail | null; failed: boolean } | null>(null);
 
   useEffect(() => {
-    // We observe with a reasonable root margin (e.g. 800px is ~4 rows)
-    const observer = new IntersectionObserver(([entry]) => {
-      setInView(entry.isIntersecting);
-    }, { rootMargin: '800px 0px' });
-    
-    if (containerRef.current) observer.observe(containerRef.current);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    let isActive = true;
-
-    if (inView) {
-      generateThumbnail(photo).then(url => {
-        if (isActive) {
-          setThumbUrl(url);
-        }
-      });
-    } else {
-      setThumbUrl(null);
-    }
-
+    if (!visible || peekThumbnail(item)) return;
+    let cancelled = false;
+    getThumbnail(item).then((thumbnail) => {
+      if (!cancelled) setState({ key: item, thumbnail, failed: !thumbnail });
+    });
     return () => {
-      isActive = false;
+      cancelled = true;
     };
-  }, [inView, photo]);
+  }, [item, visible]);
 
-  const aspectRatio = (photo.width && photo.height) ? (photo.width / photo.height) : 1.33;
-  const targetHeight = 190;
-  const flexBasis = aspectRatio * targetHeight;
-  const isLandscape = (photo.width || 1) > (photo.height || 1);
-  
-  const is8K = (photo.width >= 7680 || photo.height >= 7680);
-  const is4K = !is8K && (photo.width >= 3500 || photo.height >= 3500); // Updated to 3500
-  
-  // Max width constraint: 50% for landscape, 25% for portrait
-  const maxWidth = isLandscape ? 'calc(50% - 4px)' : 'calc(25% - 4px)';
+  const cached = visible ? peekThumbnail(item) : undefined;
+  if (cached) return { thumbnail: cached, failed: false };
+  if (state?.key === item) return { thumbnail: visible ? state.thumbnail : null, failed: state.failed };
+  return { thumbnail: null, failed: false };
+}
 
+function Badge({ children, title, struck }: { children: ReactNode; title: string; struck?: boolean }) {
   return (
-    <div 
-      ref={containerRef}
+    <span
+      title={title}
+      aria-label={title}
       className={cn(
-        "group relative overflow-hidden bg-gray-200 cursor-pointer rounded-sm hover:brightness-90 hover:scale-[0.995] transition-all duration-150",
-        isSelected ? "ring-4 ring-blue-500 ring-inset brightness-90 scale-[0.98]" : ""
+        'inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] bg-black/55 px-1 text-[11px] leading-none font-semibold text-white backdrop-blur-sm [&_svg]:size-3',
+        struck && 'line-through decoration-[1.5px]',
       )}
-      style={{ flexGrow: flexBasis, flexBasis: flexBasis + 'px', height: targetHeight + 'px', maxWidth: maxWidth }}
-      onClick={() => {
-        if (selectionMode) {
-          onToggleSelect(photo.id);
-        } else {
-          onSelect(globalIndex);
-        }
-      }}
     >
-      {thumbUrl && (
-        <img 
-          src={thumbUrl} 
-          alt={photo.name}
-          className="w-full h-full object-cover"
-        />
-      )}
-      {photo.isFavorite && (
-        <div className="absolute top-2 left-2 bg-black/60 text-yellow-400 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm z-10">
-          <Star className="w-3.5 h-3.5 fill-current" />
-        </div>
-      )}
-      
-      {!selectionMode && (
-        <button 
-          onClick={(e) => {
-            e.stopPropagation();
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(photo.file);
-            a.download = photo.name;
-            a.click();
-            URL.revokeObjectURL(a.href);
-          }}
-          className="absolute top-2 left-2 z-20 bg-black/60 text-white w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80"
-          style={{ display: photo.isFavorite ? 'none' : 'flex' }}
-          title="Télécharger"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-        </button>
-      )}
-
-      {/* When favorite is showing, move download button below it */}
-      {!selectionMode && photo.isFavorite && (
-        <button 
-          onClick={(e) => {
-            e.stopPropagation();
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(photo.file);
-            a.download = photo.name;
-            a.click();
-            URL.revokeObjectURL(a.href);
-          }}
-          className="absolute top-9 left-2 z-20 bg-black/60 text-white w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80"
-          title="Télécharger"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-        </button>
-      )}
-
-      <div className="absolute top-2 right-2 flex flex-wrap justify-end gap-1 z-10 max-w-[70%]">
-        {showQualityBadges && is8K && (
-           <div className="bg-black/50 text-white px-1.5 py-0.5 rounded border border-white/20 text-[10px] font-bold">
-             8K
-           </div>
-        )}
-        {showQualityBadges && (!is8K && !is4K) && (
-           <div className="bg-black/50 text-white px-1.5 py-0.5 rounded border border-white/20 text-[10px] font-bold line-through">
-             4K
-           </div>
-        )}
-        {showMetaMissingBadge && (photo.metadataCount < 10) && (
-           <div className="bg-black/50 text-white px-1.5 py-0.5 rounded border border-white/20 text-[10px] font-bold line-through">
-             M
-           </div>
-        )}
-        {showLocationMissingBadge && (photo.lat === undefined || photo.lon === undefined) && (
-           <div className="bg-black/50 text-white px-1.5 py-0.5 rounded border border-white/20 flex items-center justify-center">
-             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="lucide lucide-map-pin-off"><path d="M5.43 5.43A6 6 0 0 0 4 9.5c0 4.1 6 10.5 8 12.5a50.9 50.9 0 0 0 3.2-3.83"/><path d="M10.87 5.25a6 6 0 0 1 8.8 7.82"/><path d="m2 2 20 20"/></svg>
-           </div>
-        )}
-      </div>
-
-      {photo.type === 'video' && (
-        <div className="absolute bottom-2 right-2 bg-black/65 text-white px-2 py-0.5 rounded-full text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm z-10">
-          <Play className="w-3 h-3 fill-current" /> Vidéo
-        </div>
-      )}
-      
-      {selectionMode && (
-        <div className="absolute top-2 left-2 z-20">
-          <CheckCircle2 className={cn("w-6 h-6 drop-shadow-md", isSelected ? "text-blue-500 fill-white" : "text-white/80")} />
-        </div>
-      )}
-    </div>
+      {children}
+    </span>
   );
 }
 
-
-interface GalleryProps {
-  photos: MediaItem[];
-  onSelect: (index: number) => void;
-  selectionMode: boolean;
-  selectedIds: Set<string>;
-  onToggleSelect: (id: string) => void;
-  showQualityBadges?: boolean;
-  showLocationMissingBadge?: boolean;
-  showMetaMissingBadge?: boolean;
-}
-
-export default function Gallery({ photos, onSelect, selectionMode, selectedIds, onToggleSelect, showQualityBadges = true, showLocationMissingBadge = true, showMetaMissingBadge = true }: GalleryProps) {
-  if (!photos || photos.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-[60vh] text-gray-500 dark:text-gray-400 text-base transition-colors">
-        Aucun média à afficher dans cette section
-      </div>
-    );
-  }
-
-  // Group photos by monthStr
-  const groups = useMemo(() => {
-    const map = new Map<string, MediaItem[]>();
-    photos.forEach(photo => {
-      if (!map.has(photo.monthStr)) {
-        map.set(photo.monthStr, []);
-      }
-      map.get(photo.monthStr)!.push(photo);
-    });
-    return Array.from(map.entries());
-  }, [photos]);
+export function MediaBadges({ item, badges }: { item: MediaItem; badges: BadgeSettings }) {
+  const quality = qualityOf(item);
+  const showQuality = badges.quality && (quality === '8k' || quality === 'below-4k');
+  const fewMetadata = badges.metadata && item.metadataCount < FEW_METADATA_THRESHOLD;
+  const noLocation = badges.location && !hasLocation(item);
+  if (!showQuality && !fewMetadata && !noLocation) return null;
 
   return (
-    <div className="flex flex-col gap-8 pb-10">
-      {groups.map(([monthStr, items]) => (
-        <div key={monthStr}>
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mt-6 mb-3 first:mt-0 transition-colors">
-            {monthStr}
-          </h2>
-          <div className="flex flex-wrap gap-1">
-            {items.map((photo) => {
-              const globalIndex = photos.findIndex(p => p.id === photo.id);
-              const isSelected = selectedIds.has(photo.id);
-              return (
-                <GalleryItem 
-                  key={photo.id}
-                  photo={photo}
-                  globalIndex={globalIndex}
-                  isSelected={isSelected}
-                  selectionMode={selectionMode}
-                  onSelect={onSelect}
-                  onToggleSelect={onToggleSelect}
-                  showQualityBadges={showQualityBadges}
-                  showLocationMissingBadge={showLocationMissingBadge}
-                  showMetaMissingBadge={showMetaMissingBadge}
-                />
-              );
-            })}
+    <>
+      {showQuality && quality === '8k' && <Badge title="Résolution 8K">8K</Badge>}
+      {showQuality && quality === 'below-4k' && (
+        <Badge title="Résolution inférieure à la 4K" struck>
+          4K
+        </Badge>
+      )}
+      {fewMetadata && (
+        <Badge title={`Peu de métadonnées (${item.metadataCount})`} struck>
+          M
+        </Badge>
+      )}
+      {noLocation && (
+        <Badge title="Pas de coordonnées GPS">
+          <MapPinOff />
+        </Badge>
+      )}
+    </>
+  );
+}
+
+const Tile = memo(function Tile({ item, favorite, selecting, selected, badges, rowHeight, onOpen, onToggleSelect }: TileProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useInView(ref);
+  const { thumbnail, failed } = useThumbnail(item, visible);
+  const [loaded, setLoaded] = useState<string | null>(null);
+
+  const knownRatio = item.width > 0 && item.height > 0 ? item.width / item.height : null;
+  const ratio = Math.min(Math.max(knownRatio ?? (thumbnail ? thumbnail.width / thumbnail.height : 4 / 3), 0.4), 3.2);
+  const basis = ratio * rowHeight;
+
+  const activate = (event: MouseEvent | KeyboardEvent) => {
+    if (selecting || event.metaKey || event.ctrlKey) onToggleSelect(item, { shiftKey: event.shiftKey });
+    else onOpen(item);
+  };
+
+  const label = `${item.kind === 'video' ? 'Vidéo' : 'Photo'} ${item.name}`;
+
+  return (
+    <div
+      ref={ref}
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-pressed={selecting ? selected : undefined}
+      onClick={activate}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activate(event);
+        }
+      }}
+      className="group relative overflow-hidden bg-tile outline-offset-2 select-none"
+      style={{ flexGrow: basis, flexBasis: basis, height: rowHeight, maxWidth: ratio >= 1 ? '100%' : '50%' }}
+    >
+      <div className={cn('absolute inset-0 transition-transform duration-150', selected && 'scale-[0.9] rounded-md')}>
+        {thumbnail && (
+          <img
+            src={thumbnail.url}
+            alt=""
+            draggable={false}
+            onLoad={() => setLoaded(thumbnail.url)}
+            className={cn(
+              'size-full object-cover transition-opacity duration-300',
+              loaded === thumbnail.url ? 'opacity-100' : 'opacity-0',
+              selected && 'rounded-md',
+            )}
+          />
+        )}
+        {failed && (
+          <div className="flex size-full flex-col items-center justify-center gap-1.5 px-2 text-center text-faint">
+            <ImageOff className="size-5" />
+            <span className="max-w-full truncate text-xs">{item.ext.toUpperCase() || item.name}</span>
           </div>
-        </div>
+        )}
+      </div>
+
+      {/* Voile au survol pour garder les pictogrammes lisibles sur une photo claire. */}
+      <div
+        className={cn(
+          'pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/35 to-transparent opacity-0 transition-opacity group-hover:opacity-100',
+          selecting && 'opacity-100',
+        )}
+      />
+
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleSelect(item, { shiftKey: event.shiftKey });
+        }}
+        className={cn(
+          'absolute top-1.5 left-1.5 flex size-6 items-center justify-center rounded-full border-2 transition-opacity',
+          selected ? 'border-accent bg-accent text-on-accent opacity-100' : 'border-white/90 bg-black/10 text-transparent hover:text-white/90',
+          selecting || selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+        )}
+      >
+        <Check className="size-3.5" strokeWidth={3} />
+      </button>
+
+      <div className="pointer-events-none absolute top-1.5 right-1.5 flex max-w-[70%] flex-wrap justify-end gap-1">
+        <MediaBadges item={item} badges={badges} />
+      </div>
+
+      {favorite && (
+        <Star aria-label="Favori" className="pointer-events-none absolute bottom-1.5 left-1.5 size-4 fill-white text-white drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)]" />
+      )}
+
+      {item.kind === 'video' && (
+        <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold text-white">
+          <Play className="size-2.5 fill-current" />
+          {item.duration ? formatDuration(item.duration) : 'Vidéo'}
+        </span>
+      )}
+    </div>
+  );
+});
+
+interface GalleryProps {
+  groups: ItemGroup[];
+  favorites: ReadonlySet<string>;
+  selection: ReadonlySet<string> | null;
+  badges: BadgeSettings;
+  rowHeight?: number;
+  onOpen: (item: MediaItem) => void;
+  onToggleSelect: (item: MediaItem, gesture: SelectGesture) => void;
+}
+
+function useCompactRows() {
+  const query = '(max-width: 640px)';
+  const [compact, setCompact] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setCompact(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  return compact;
+}
+
+export default function Gallery({ groups, favorites, selection, badges, rowHeight: preferredHeight = 190, onOpen, onToggleSelect }: GalleryProps) {
+  const selecting = selection !== null;
+  const compact = useCompactRows();
+  const rowHeight = compact ? Math.min(preferredHeight, 124) : preferredHeight;
+  return (
+    <div className="flex flex-col gap-8">
+      {groups.map((group) => (
+        <section key={group.key} className="gallery-group" aria-label={group.label ?? undefined}>
+          {group.label && (
+            <header className="mb-3 flex items-baseline gap-3">
+              <h2 className="font-display text-[22px] leading-tight font-semibold tracking-tight text-ink">{group.label}</h2>
+              <span className="text-sm text-muted">{formatCount(group.items.length, 'élément')}</span>
+            </header>
+          )}
+          <div className="flex flex-wrap gap-1">
+            {group.items.map((item) => (
+              <Tile
+                key={item.id}
+                item={item}
+                favorite={favorites.has(item.id)}
+                selecting={selecting}
+                selected={selection?.has(item.id) ?? false}
+                badges={badges}
+                rowHeight={rowHeight}
+                onOpen={onOpen}
+                onToggleSelect={onToggleSelect}
+              />
+            ))}
+            {/* Absorbe l'espace libre de la dernière rangée pour que ses vignettes ne soient pas étirées. */}
+            <div aria-hidden style={{ flexGrow: 1e9, flexBasis: 0, height: 0 }} />
+          </div>
+        </section>
       ))}
     </div>
   );

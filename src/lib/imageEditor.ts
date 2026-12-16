@@ -1,80 +1,106 @@
-import { Area } from 'react-easy-crop';
+import type { Area } from 'react-easy-crop';
 
-export const createImage = (url: string): Promise<HTMLImageElement> =>
-  new Promise((resolve, reject) => {
-    const image = new Image();
-    image.addEventListener('load', () => resolve(image));
-    image.addEventListener('error', (error) => reject(error));
-    image.setAttribute('crossOrigin', 'anonymous');
-    image.src = url;
-  });
-
-export function getRadianAngle(degreeValue: number) {
-  return (degreeValue * Math.PI) / 180;
+export interface Adjustments {
+  rotation: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
 }
 
-export async function getCroppedImg(
-  imageSrc: string,
-  pixelCrop: Area,
-  rotation = 0,
-  brightness = 100,
-  contrast = 100
-): Promise<string | null> {
-  const image = await createImage(imageSrc);
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
+export const DEFAULT_ADJUSTMENTS: Adjustments = { rotation: 0, brightness: 100, contrast: 100, saturation: 100 };
 
-  if (!ctx) {
-    return null;
-  }
+export const filterCss = ({ brightness, contrast, saturation }: Adjustments) =>
+  `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%)`;
 
-  // Calculate bounding box of the rotated image
-  const rotRad = getRadianAngle(rotation);
-  const bBoxWidth =
-    Math.abs(Math.cos(rotRad) * image.width) + Math.abs(Math.sin(rotRad) * image.height);
-  const bBoxHeight =
-    Math.abs(Math.sin(rotRad) * image.width) + Math.abs(Math.cos(rotRad) * image.height);
+function loadImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Image illisible'));
+    image.src = url;
+  });
+}
 
-  // Set canvas size to match the bounding box
-  canvas.width = bBoxWidth;
-  canvas.height = bBoxHeight;
-
-  // Translate canvas context to a central location to allow rotating and flipping around the center
-  ctx.translate(bBoxWidth / 2, bBoxHeight / 2);
-  ctx.rotate(rotRad);
-  ctx.translate(-image.width / 2, -image.height / 2);
-
-  // Apply filters
-  ctx.filter = "brightness(" + brightness + "%) contrast(" + contrast + "%)";
-
-  // Draw image
-  ctx.drawImage(image, 0, 0);
-
-  // Now crop
-  const croppedCanvas = document.createElement('canvas');
-  const croppedCtx = croppedCanvas.getContext('2d');
-
-  if (!croppedCtx) {
-    return null;
-  }
-
-  // Set the size of the cropped canvas
-  croppedCanvas.width = pixelCrop.width;
-  croppedCanvas.height = pixelCrop.height;
-
-  // Draw the cropped image onto the new canvas
-  croppedCtx.drawImage(
-    canvas,
-    pixelCrop.x,
-    pixelCrop.y,
-    pixelCrop.width,
-    pixelCrop.height,
-    0,
-    0,
-    pixelCrop.width,
-    pixelCrop.height
+function toBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Export impossible'))), 'image/jpeg', quality),
   );
+}
 
-  // As Base64 string
-  return croppedCanvas.toDataURL('image/jpeg', 0.9);
+/**
+ * Applique rotation, réglages et recadrage, puis exporte en JPEG.
+ * `crop` est exprimé dans le repère de l'image tournée, comme le fournit react-easy-crop.
+ */
+export async function renderEditedImage(imageUrl: string, crop: Area, adjustments: Adjustments, quality = 0.92): Promise<Blob> {
+  const image = await loadImage(imageUrl);
+  const radians = (adjustments.rotation * Math.PI) / 180;
+  const sin = Math.abs(Math.sin(radians));
+  const cos = Math.abs(Math.cos(radians));
+  const boxWidth = Math.round(image.naturalWidth * cos + image.naturalHeight * sin);
+  const boxHeight = Math.round(image.naturalWidth * sin + image.naturalHeight * cos);
+
+  const rotated = document.createElement('canvas');
+  rotated.width = boxWidth;
+  rotated.height = boxHeight;
+  const rotatedContext = rotated.getContext('2d');
+  if (!rotatedContext) throw new Error('Canvas indisponible');
+  rotatedContext.translate(boxWidth / 2, boxHeight / 2);
+  rotatedContext.rotate(radians);
+  rotatedContext.filter = filterCss(adjustments);
+  rotatedContext.drawImage(image, -image.naturalWidth / 2, -image.naturalHeight / 2);
+
+  const output = document.createElement('canvas');
+  output.width = Math.max(1, Math.round(crop.width));
+  output.height = Math.max(1, Math.round(crop.height));
+  const outputContext = output.getContext('2d');
+  if (!outputContext) throw new Error('Canvas indisponible');
+  outputContext.fillStyle = '#ffffff';
+  outputContext.fillRect(0, 0, output.width, output.height);
+  outputContext.drawImage(rotated, Math.round(crop.x), Math.round(crop.y), output.width, output.height, 0, 0, output.width, output.height);
+
+  const blob = await toBlob(output, quality);
+  rotated.width = rotated.height = 0;
+  output.width = output.height = 0;
+  return blob;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, base64] = dataUrl.split(',');
+  const mime = header.match(/data:(.*?);/)?.[1] ?? 'image/jpeg';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Recopie les métadonnées EXIF d'un JPEG d'origine dans la copie retouchée.
+ * L'orientation est remise à « normale » (l'image exportée est déjà tournée) et la miniature
+ * intégrée, devenue fausse, est retirée.
+ */
+export async function copyExif(original: File, edited: Blob, size: { width: number; height: number }): Promise<Blob> {
+  const isJpeg = original.type === 'image/jpeg' || /\.(jpe?g|jfif)$/i.test(original.name);
+  if (!isJpeg) return edited;
+  try {
+    const { default: piexif } = await import('piexifjs');
+    const exif = piexif.load(await blobToDataUrl(original));
+    exif['0th'] = { ...exif['0th'], [piexif.ImageIFD.Orientation]: 1 };
+    exif.Exif = { ...exif.Exif, [piexif.ExifIFD.PixelXDimension]: size.width, [piexif.ExifIFD.PixelYDimension]: size.height };
+    exif['1st'] = {};
+    exif.thumbnail = null;
+    const result = piexif.insert(piexif.dump(exif), await blobToDataUrl(edited));
+    return dataUrlToBlob(result);
+  } catch (error) {
+    console.warn('Métadonnées EXIF non recopiées', error);
+    return edited;
+  }
 }
