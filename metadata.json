@@ -1,0 +1,6 @@
+{
+  "name": "MetaMap - Affiche tes photos sur PC",
+  "description": "Une galerie de médias performante avec carte interactive et analyse des métadonnées.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
