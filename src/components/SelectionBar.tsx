@@ -1,6 +1,7 @@
-import { Download, EyeOff, FolderMinus, FolderPlus, Plus, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
+import { Copy, Download, EyeOff, FolderMinus, FolderPlus, Plus, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
 import type { Album } from '../types';
 import { formatCount } from '../lib/format';
+import { isDesktopApp } from '../platform/desktop';
 import { Button, IconButton } from './ui/Button';
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from './ui/Menu';
 
@@ -45,8 +46,14 @@ export default function SelectionBar(props: SelectionBarProps) {
             <Button size="sm" icon={<RotateCcw className="size-4" />} disabled={none} onClick={props.onRestore}>
               Restaurer
             </Button>
-            <Button size="sm" variant="danger-soft" icon={<EyeOff className="size-4" />} disabled={none} onClick={props.onDeletePermanently}>
-              Supprimer définitivement
+            <Button
+              size="sm"
+              variant="danger-soft"
+              icon={isDesktopApp ? <Trash2 className="size-4" /> : <EyeOff className="size-4" />}
+              disabled={none}
+              onClick={props.onDeletePermanently}
+            >
+              {isDesktopApp ? 'Mettre dans la Corbeille du Mac' : 'Supprimer définitivement'}
             </Button>
           </>
         ) : (
@@ -104,8 +111,8 @@ export default function SelectionBar(props: SelectionBarProps) {
               </IconButton>
             )}
 
-            <IconButton label="Télécharger" disabled={none} onClick={props.onDownload}>
-              <Download />
+            <IconButton label={isDesktopApp ? 'Copier dans un dossier…' : 'Télécharger'} disabled={none} onClick={props.onDownload}>
+              {isDesktopApp ? <Copy /> : <Download />}
             </IconButton>
 
             <Button size="sm" variant="danger-soft" className="ml-1" icon={<Trash2 className="size-4" />} disabled={none} onClick={props.onTrash}>

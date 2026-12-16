@@ -1,0 +1,37 @@
+[package]
+name = "metamap"
+version = "2.0.0"
+description = "MetaMap : galerie photo et vidéo locale, avec carte des lieux et métadonnées"
+authors = ["Paul Lahbabi"]
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[lib]
+name = "metamap_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+percent-encoding = "2.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-image-io = "0.3"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAsset", "AVAssetImageGenerator", "objc2-core-foundation", "objc2-core-media", "objc2-core-graphics"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

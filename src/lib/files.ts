@@ -1,8 +1,12 @@
 import type { MediaKind, SourceFile } from '../types';
+import { fromBrowserFile } from './mediaFile';
 import { basename, rootOf } from './paths';
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'gif', 'webp', 'avif', 'heic', 'heif', 'bmp', 'tif', 'tiff']);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', '3gp', 'mts', 'm2ts']);
+
+/** Extensions reconnues, pour la lecture des dossiers par l'application Mac. */
+export const MEDIA_EXTENSIONS = [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS];
 
 export const LOOSE_FILES_FOLDER = 'Fichiers déposés';
 
@@ -41,7 +45,7 @@ export function isMediaSource(source: SourceFile): boolean {
 
 /** Fichiers venant d'un champ <input webkitdirectory>. */
 export function fromFileList(list: FileList | File[]): SourceFile[] {
-  return Array.from(list, (file) => ({ file, path: file.webkitRelativePath || file.name }));
+  return Array.from(list, (file) => ({ file: fromBrowserFile(file), path: file.webkitRelativePath || file.name }));
 }
 
 /** Regroupe les fichiers par dossier racine ; les fichiers isolés vont dans « Fichiers déposés ». */
@@ -85,7 +89,7 @@ async function walkEntry(entry: FileSystemEntry, prefix: string, out: SourceFile
   if (entry.name.startsWith('.')) return;
   if (entry.isFile) {
     try {
-      out.push({ file: await entryToFile(entry as FileSystemFileEntry), path });
+      out.push({ file: fromBrowserFile(await entryToFile(entry as FileSystemFileEntry)), path });
     } catch {
       // Fichier illisible (droits, lien cassé) : on l'ignore.
     }

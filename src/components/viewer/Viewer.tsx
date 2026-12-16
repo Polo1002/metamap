@@ -1,8 +1,9 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, Download, ImageOff, Info, Loader2, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, FolderSearch, ImageOff, Info, Loader2, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { BadgeSettings, MapStyle, MediaItem } from '../../types';
 import { useDisplayUrl } from '../../hooks/useDisplayUrl';
 import { downloadBlob, cn } from '../../lib/utils';
+import { isDesktopApp, revealInFinder, type WrittenFile } from '../../platform/desktop';
 import { MediaBadges } from '../Gallery';
 import { Button, IconButton } from '../ui/Button';
 import { useToast } from '../ui/Toaster';
@@ -24,6 +25,8 @@ interface ViewerProps {
   badges: BadgeSettings;
   mapStyle: MapStyle;
   placeNames: boolean;
+  /** Application Mac : une copie retouchée vient d'être enregistrée à côté de l'original. */
+  onCopySaved?: (written: WrittenFile, original: MediaItem) => void;
 }
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable);
@@ -37,6 +40,7 @@ export default function Viewer(props: ViewerProps) {
   const [showInfo, setShowInfo] = useState(() => window.innerWidth >= 1280);
   const [editing, setEditing] = useState(false);
   const [scale, setScale] = useState(1);
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
 
   const hasPrev = index > 0;
   const hasNext = index < items.length - 1;
@@ -44,7 +48,8 @@ export default function Viewer(props: ViewerProps) {
   const goNext = useCallback(() => hasNext && onIndexChange(index + 1), [hasNext, index, onIndexChange]);
 
   const favorite = item ? props.favorites.has(item.id) : false;
-  const canShare = Boolean(item && typeof navigator.canShare === 'function' && navigator.canShare({ files: [item.file] }));
+  const browserFile = item?.file.browserFile ?? null;
+  const canShare = Boolean(browserFile && typeof navigator.canShare === 'function' && navigator.canShare({ files: [browserFile] }));
 
   const trashOrRestore = useCallback(() => {
     if (!item) return;
@@ -108,11 +113,18 @@ export default function Viewer(props: ViewerProps) {
   if (!item) return null;
 
   const share = async () => {
+    if (!browserFile) return;
     try {
-      await navigator.share({ files: [item.file], title: item.name });
+      await navigator.share({ files: [browserFile], title: item.name });
     } catch (error) {
       if ((error as Error).name !== 'AbortError') notify({ tone: 'error', title: 'Le partage a échoué' });
     }
+  };
+
+  const status = display.status === 'ready' && display.url === brokenUrl ? 'error' : display.status;
+
+  const reveal = () => {
+    if (item.file.path) revealInFinder(item.file.path).catch(() => notify({ tone: 'error', title: 'Le fichier est introuvable dans le Finder' }));
   };
 
   return (
@@ -121,29 +133,47 @@ export default function Viewer(props: ViewerProps) {
         {/* Média */}
         <div className="absolute inset-0 pt-16 pb-4">
           <div className="relative size-full">
-            {display.status === 'loading' && (
+            {status === 'loading' && (
               <div className="absolute inset-0 flex items-center justify-center text-white/60">
                 <Loader2 className="size-7 animate-spin" aria-label="Chargement" />
               </div>
             )}
-            {display.status === 'error' && (
+            {status === 'error' && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-white/75">
                 <ImageOff className="size-9" strokeWidth={1.5} />
-                <p className="text-lg font-medium text-white">Ce fichier ne peut pas être affiché dans le navigateur.</p>
-                <p className="max-w-md text-white/60">Téléchargez-le pour l’ouvrir avec une autre application.</p>
+                {isDesktopApp ? (
+                  <>
+                    <p className="text-lg font-medium text-white">Ce fichier ne peut pas être affiché dans MetaMap.</p>
+                    <p className="max-w-md text-white/60">Affichez-le dans le Finder pour l’ouvrir avec une autre application.</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-lg font-medium text-white">Ce fichier ne peut pas être affiché dans le navigateur.</p>
+                    <p className="max-w-md text-white/60">Téléchargez-le pour l’ouvrir avec une autre application.</p>
+                  </>
+                )}
               </div>
             )}
             {display.status === 'ready' &&
+              status === 'ready' &&
               (item.kind === 'video' ? (
-                <video key={display.url} src={display.url} controls autoPlay playsInline className="absolute inset-0 size-full object-contain outline-none" />
+                <video
+                  key={display.url}
+                  src={display.url}
+                  controls
+                  autoPlay
+                  playsInline
+                  onError={() => setBrokenUrl(display.url)}
+                  className="absolute inset-0 size-full object-contain outline-none"
+                />
               ) : (
-                <ZoomableImage key={display.url} ref={zoomRef} src={display.url} alt={item.name} onScaleChange={setScale} />
+                <ZoomableImage key={display.url} ref={zoomRef} src={display.url} alt={item.name} onScaleChange={setScale} onError={() => setBrokenUrl(display.url)} />
               ))}
           </div>
         </div>
 
         {/* Barre d'outils */}
-        <div className="absolute inset-x-0 top-0 flex h-16 items-center gap-2 bg-gradient-to-b from-black/70 to-transparent px-3">
+        <div data-tauri-drag-region className="absolute inset-x-0 top-0 flex h-16 items-center gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 desktop:pl-[84px]">
           <IconButton tone="onDark" label="Fermer (Échap)" onClick={onClose}>
             <ArrowLeft />
           </IconButton>
@@ -158,7 +188,7 @@ export default function Viewer(props: ViewerProps) {
             <MediaBadges item={item} badges={props.badges} />
           </div>
 
-          {item.kind === 'image' && display.status === 'ready' && (
+          {item.kind === 'image' && status === 'ready' && (
             <>
               <IconButton tone="onDark" label={scale > 1.01 ? 'Revenir à la vue entière (0)' : 'Zoomer (+)'} onClick={() => (scale > 1.01 ? zoomRef.current?.reset() : zoomRef.current?.zoomIn())}>
                 {scale > 1.01 ? <ZoomOut /> : <ZoomIn />}
@@ -168,9 +198,15 @@ export default function Viewer(props: ViewerProps) {
               </IconButton>
             </>
           )}
-          <IconButton tone="onDark" label="Télécharger l’original" onClick={() => downloadBlob(item.file, item.name)}>
-            <Download />
-          </IconButton>
+          {isDesktopApp ? (
+            <IconButton tone="onDark" label="Afficher dans le Finder" onClick={reveal}>
+              <FolderSearch />
+            </IconButton>
+          ) : (
+            <IconButton tone="onDark" label="Télécharger l’original" onClick={() => void item.file.blob().then((blob) => downloadBlob(blob, item.name))}>
+              <Download />
+            </IconButton>
+          )}
           {canShare && (
             <IconButton tone="onDark" label="Partager" onClick={share}>
               <Share2 />
@@ -223,7 +259,7 @@ export default function Viewer(props: ViewerProps) {
 
       {editing && display.status === 'ready' && (
         <Suspense fallback={null}>
-          <EditModal item={item} imageUrl={display.url} onClose={() => setEditing(false)} />
+          <EditModal item={item} imageUrl={display.url} onClose={() => setEditing(false)} onCopySaved={props.onCopySaved} />
         </Suspense>
       )}
     </div>

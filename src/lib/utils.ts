@@ -75,9 +75,9 @@ export function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export async function downloadFiles(files: Array<{ file: Blob; name: string }>) {
+export async function downloadFiles(files: Array<{ file: { blob: () => Promise<Blob> }; name: string }>) {
   for (const [index, entry] of files.entries()) {
     if (index > 0) await new Promise((resolve) => setTimeout(resolve, 300));
-    downloadBlob(entry.file, entry.name);
+    downloadBlob(await entry.file.blob(), entry.name);
   }
 }

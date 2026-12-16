@@ -1,3 +1,5 @@
+import type { MediaFile } from './mediaFile';
+
 /**
  * Lecture rapide des dimensions d'une image dans son en-tête, sans la décoder.
  * Indispensable pour indexer vite des milliers de captures d'écran PNG, qui n'ont pas de données EXIF.
@@ -89,10 +91,9 @@ export function readSizeFromBytes(bytes: Uint8Array): Size | null {
   return null;
 }
 
-export async function readImageSize(file: Blob): Promise<Size | null> {
+export async function readImageSize(file: Pick<MediaFile, 'read' | 'size'>): Promise<Size | null> {
   try {
-    const buffer = await file.slice(0, HEADER_BYTES).arrayBuffer();
-    const size = readSizeFromBytes(new Uint8Array(buffer));
+    const size = readSizeFromBytes(await file.read(0, Math.min(HEADER_BYTES, file.size)));
     return size && size.width > 0 && size.height > 0 ? size : null;
   } catch {
     return null;

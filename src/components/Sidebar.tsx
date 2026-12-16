@@ -78,7 +78,8 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
           open ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
         )}
       >
-        <div className="flex h-16 shrink-0 items-center gap-2.5 px-5">
+        {/* Application Mac : les boutons de la fenêtre occupent le coin ; la bande sert aussi à déplacer la fenêtre. */}
+        <div data-tauri-drag-region className="flex h-16 shrink-0 items-center gap-2.5 px-5 desktop:pl-[88px]">
           <Logo />
           <span className="font-display text-[21px] font-semibold tracking-tight">MetaMap</span>
         </div>

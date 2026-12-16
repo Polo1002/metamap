@@ -1,0 +1,99 @@
+//! Barre de menus en français. Les commandes propres à MetaMap sont transmises à l'interface par
+//! l'évènement « menu » (voir `onMenuCommand` dans src/platform/desktop.ts).
+
+use tauri::menu::{
+    AboutMetadataBuilder, Menu, MenuBuilder, MenuEvent, MenuItemBuilder, PredefinedMenuItem,
+    SubmenuBuilder,
+};
+use tauri::{AppHandle, Emitter, Runtime};
+
+const ADD_FOLDER: &str = "add-folder";
+const REFRESH_FOLDERS: &str = "refresh-folders";
+
+pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let about = AboutMetadataBuilder::new()
+        .version(Some(app.package_info().version.to_string()))
+        .copyright(Some("© 2026 Paul Lahbabi"))
+        .comments(Some("Galerie photo et vidéo locale, avec carte des lieux."))
+        .build();
+
+    let application = SubmenuBuilder::new(app, "MetaMap")
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some("À propos de MetaMap"),
+            Some(about),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::services(app, Some("Services"))?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some("Masquer MetaMap"))?)
+        .item(&PredefinedMenuItem::hide_others(
+            app,
+            Some("Masquer les autres"),
+        )?)
+        .item(&PredefinedMenuItem::show_all(app, Some("Tout afficher"))?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(app, Some("Quitter MetaMap"))?)
+        .build()?;
+
+    let file = SubmenuBuilder::new(app, "Fichier")
+        .item(
+            &MenuItemBuilder::with_id(ADD_FOLDER, "Ajouter un dossier…")
+                .accelerator("CmdOrCtrl+O")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id(REFRESH_FOLDERS, "Actualiser les dossiers")
+                .accelerator("CmdOrCtrl+R")
+                .build(app)?,
+        )
+        .separator()
+        .item(&PredefinedMenuItem::close_window(
+            app,
+            Some("Fermer la fenêtre"),
+        )?)
+        .build()?;
+
+    // Indispensable pour copier, coller et tout sélectionner dans les champs de texte.
+    let edit = SubmenuBuilder::new(app, "Édition")
+        .item(&PredefinedMenuItem::undo(app, Some("Annuler"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("Rétablir"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("Couper"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("Copier"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("Coller"))?)
+        .item(&PredefinedMenuItem::select_all(
+            app,
+            Some("Tout sélectionner"),
+        )?)
+        .build()?;
+
+    let view = SubmenuBuilder::new(app, "Présentation")
+        .item(&PredefinedMenuItem::fullscreen(
+            app,
+            Some("Passer en plein écran"),
+        )?)
+        .build()?;
+
+    let window = SubmenuBuilder::new(app, "Fenêtre")
+        .item(&PredefinedMenuItem::minimize(
+            app,
+            Some("Placer dans le Dock"),
+        )?)
+        .item(&PredefinedMenuItem::maximize(
+            app,
+            Some("Réduire/agrandir"),
+        )?)
+        .build()?;
+
+    MenuBuilder::new(app)
+        .items(&[&application, &file, &edit, &view, &window])
+        .build()
+}
+
+pub fn handle<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+    let id = event.id().as_ref();
+    if id == ADD_FOLDER || id == REFRESH_FOLDERS {
+        let _ = app.emit("menu", id);
+    }
+}

@@ -11,6 +11,7 @@ interface ZoomableImageProps {
   src: string;
   alt: string;
   onScaleChange?: (scale: number) => void;
+  onError?: () => void;
 }
 
 interface Transform {
@@ -30,7 +31,7 @@ const IDENTITY: Transform = { scale: 1, x: 0, y: 0 };
  * Image zoomable : molette ou pincement (pavé tactile) pour zoomer sous le curseur, glisser pour se déplacer,
  * clic pour basculer entre vue entière et zoom. Une mini-carte montre la zone affichée.
  */
-export const ZoomableImage = forwardRef<ZoomHandle, ZoomableImageProps>(function ZoomableImage({ src, alt, onScaleChange }, ref) {
+export const ZoomableImage = forwardRef<ZoomHandle, ZoomableImageProps>(function ZoomableImage({ src, alt, onScaleChange, onError }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
@@ -189,6 +190,7 @@ export const ZoomableImage = forwardRef<ZoomHandle, ZoomableImageProps>(function
         alt={alt}
         draggable={false}
         onLoad={(event) => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+        onError={onError}
         className={cn('absolute inset-0 size-full object-contain select-none', !dragging && 'transition-transform duration-150 ease-out')}
         style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}
       />

@@ -11,6 +11,7 @@ import { isExcluded } from './lib/paths';
 import { loadSettings, NAV_LABELS } from './lib/settings';
 import { usePersistentState } from './lib/storage';
 import { downloadFiles } from './lib/utils';
+import { copyFilesToFolder, isDesktopApp, onFileDrop, onMenuCommand, pickFolders, revealInFinder } from './platform/desktop';
 import { DropOverlay, EmptyView, Welcome } from './components/EmptyStates';
 import FoldersView from './components/FoldersView';
 import Gallery, { type SelectGesture } from './components/Gallery';
@@ -39,7 +40,9 @@ const EMPTY_MESSAGES: Partial<Record<CoreViewId, { title: string; text: string }
   screenshots: { title: 'Aucune capture d’écran', text: 'Les fichiers dont le nom contient « Screenshot » ou « Capture d’écran » apparaissent ici.' },
   photos: { title: 'Aucune photo', text: 'Les dossiers chargés ne contiennent que des vidéos.' },
   videos: { title: 'Aucune vidéo', text: 'Les dossiers chargés ne contiennent que des photos.' },
-  trash: { title: 'La corbeille est vide', text: 'Les éléments mis à la corbeille sont simplement masqués : vos fichiers ne sont jamais supprimés du disque.' },
+  trash: isDesktopApp
+    ? { title: 'La corbeille est vide', text: 'Les éléments mis à la corbeille restent sur le disque tant que vous ne la videz pas ; ils vont alors dans la Corbeille du Mac.' }
+    : { title: 'La corbeille est vide', text: 'Les éléments mis à la corbeille sont simplement masqués : vos fichiers ne sont jamais supprimés du disque.' },
 };
 
 function ViewFallback({ error, resetErrorBoundary }: { error: unknown; resetErrorBoundary: () => void }) {
@@ -61,7 +64,9 @@ function ViewerFallback({ resetErrorBoundary }: { error: unknown; resetErrorBoun
   return (
     <div role="alertdialog" className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-4 bg-[#0d100f] p-6 text-center text-white">
       <p className="font-display text-2xl font-semibold tracking-tight">Cet élément n’a pas pu s’afficher</p>
-      <p className="max-w-md text-white/65">Le fichier est peut-être endommagé ou dans un format que le navigateur ne lit pas.</p>
+      <p className="max-w-md text-white/65">
+        Le fichier est peut-être endommagé ou dans un format que {isDesktopApp ? 'MetaMap' : 'le navigateur'} ne lit pas.
+      </p>
       <Button variant="primary" onClick={resetErrorBoundary}>
         Revenir à la galerie
       </Button>
@@ -92,7 +97,16 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, []);
 
-  const openFolderPicker = useCallback(() => folderInputRef.current?.click(), []);
+  const { importFolders } = library;
+  const openFolderPicker = useCallback(() => {
+    if (!isDesktopApp) {
+      folderInputRef.current?.click();
+      return;
+    }
+    pickFolders()
+      .then((paths) => importFolders(paths))
+      .catch(() => notify({ tone: 'error', title: 'La fenêtre de choix du dossier n’a pas pu s’ouvrir' }));
+  }, [importFolders, notify]);
 
   // ---------------------------------------------------------------------------
   // Données affichées
@@ -218,7 +232,32 @@ export default function App() {
   // Glisser-déposer de dossiers
   // ---------------------------------------------------------------------------
 
+  // Application Mac : le Finder transmet directement les chemins des dossiers déposés.
   useEffect(() => {
+    if (!isDesktopApp) return;
+    return onFileDrop((event) => {
+      if (event.type === 'enter') setDragging(true);
+      else if (event.type === 'leave') setDragging(false);
+      else {
+        setDragging(false);
+        importFolders(event.paths);
+      }
+    });
+  }, [importFolders]);
+
+  // Application Mac : commandes de la barre de menus.
+  const { refreshFolders } = library;
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    return onMenuCommand((command) => {
+      if (command === 'add-folder') openFolderPicker();
+      else refreshFolders();
+    });
+  }, [openFolderPicker, refreshFolders]);
+
+  // Version web : glisser-déposer du navigateur.
+  useEffect(() => {
+    if (isDesktopApp) return;
     let depth = 0;
     const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
     const onDragEnter = (event: DragEvent) => {
@@ -306,6 +345,29 @@ export default function App() {
   };
 
   const deletePermanently = async (ids: string[]) => {
+    if (isDesktopApp) {
+      const ok = await confirm({
+        title: `Mettre ${formatCount(ids.length, 'élément')} dans la Corbeille du Mac ?`,
+        message:
+          'Les fichiers quittent leur dossier et rejoignent la Corbeille du Mac. Vous pourrez les récupérer depuis le Finder tant que la Corbeille n’est pas vidée.',
+        confirmLabel: 'Mettre dans la Corbeille',
+        danger: true,
+      });
+      if (!ok) return false;
+      try {
+        const { done, failed } = await library.sendToMacTrash(ids);
+        setSelection(null);
+        if (done > 0) notify({ tone: 'success', title: `${formatCount(done, 'fichier placé', 'fichiers placés')} dans la Corbeille du Mac` });
+        if (failed > 0) {
+          notify({ tone: 'error', title: `${formatCount(failed, 'fichier n’a pas pu être déplacé', 'fichiers n’ont pas pu être déplacés')}`, description: 'Ils sont peut-être verrouillés ou sur un disque en lecture seule.' });
+        }
+        return done > 0;
+      } catch (error) {
+        console.error(error);
+        notify({ tone: 'error', title: 'La Corbeille du Mac n’a pas pu être utilisée' });
+        return false;
+      }
+    }
     const ok = await confirm({
       title: `Supprimer définitivement ${formatCount(ids.length, 'élément')} ?`,
       message:
@@ -324,25 +386,53 @@ export default function App() {
   };
 
   const clearLibrary = async () => {
-    const ok = await confirm({
-      title: 'Décharger toute la bibliothèque ?',
-      message: 'Les dossiers chargés seront retirés de MetaMap. Vos fichiers, favoris, albums et réglages sont conservés.',
-      confirmLabel: 'Tout décharger',
-      danger: true,
-    });
+    const ok = await confirm(
+      isDesktopApp
+        ? {
+            title: 'Retirer tous les dossiers de MetaMap ?',
+            message: 'Ils ne seront plus rouverts au lancement. Vos fichiers ne sont pas touchés ; favoris, albums et réglages sont conservés.',
+            confirmLabel: 'Tout retirer',
+            danger: true,
+          }
+        : {
+            title: 'Décharger toute la bibliothèque ?',
+            message: 'Les dossiers chargés seront retirés de MetaMap. Vos fichiers, favoris, albums et réglages sont conservés.',
+            confirmLabel: 'Tout décharger',
+            danger: true,
+          },
+    );
     if (ok) {
       library.clearLibrary();
       setView('all');
     }
   };
 
-  const downloadSelection = () => {
+  const downloadSelection = async () => {
     const chosen = selectedIds.map((id) => itemsById.get(id)).filter((item): item is MediaItem => item !== undefined);
+    if (isDesktopApp) {
+      try {
+        const result = await copyFilesToFolder(chosen.flatMap((item) => (item.file.path ? [item.file.path] : [])));
+        if (!result) return;
+        const folderName = result.destination.split('/').pop() || result.destination;
+        notify({
+          tone: result.failed.length > 0 ? 'error' : 'success',
+          title: `${formatCount(result.copied, 'fichier copié', 'fichiers copiés')} dans « ${folderName} »`,
+          description: result.failed.length > 0 ? `${formatCount(result.failed.length, 'fichier n’a pas pu être copié', 'fichiers n’ont pas pu être copiés')}.` : undefined,
+          action: { label: 'Afficher dans le Finder', onClick: () => void revealInFinder(result.destination) },
+        });
+        setSelection(null);
+      } catch (error) {
+        console.error(error);
+        notify({ tone: 'error', title: 'La copie a échoué' });
+      }
+      return;
+    }
     if (chosen.length > MAX_DOWNLOADS) {
       notify({ tone: 'info', title: `Sélectionnez au plus ${MAX_DOWNLOADS} éléments`, description: 'Au-delà, le navigateur bloque les téléchargements multiples.' });
       return;
     }
     void downloadFiles(chosen.map((item) => ({ file: item.file, name: item.name })));
+
   };
 
   // ---------------------------------------------------------------------------
@@ -357,7 +447,9 @@ export default function App() {
     if (!hasLibrary) {
       return library.importStatus ? (
         <EmptyView icon={<Loader2 className="animate-spin" />} title={`Lecture de « ${library.importStatus.folder} »`}>
-          {library.importStatus.current.toLocaleString('fr-FR')} sur {library.importStatus.total.toLocaleString('fr-FR')} fichiers. Les photos s’afficheront dès la fin de la lecture.
+          {library.importStatus.total === 0
+            ? 'Recherche des photos et des vidéos du dossier…'
+            : `${library.importStatus.current.toLocaleString('fr-FR')} sur ${library.importStatus.total.toLocaleString('fr-FR')} fichiers. Les photos s’afficheront dès la fin de la lecture.`}
         </EmptyView>
       ) : (
         <Welcome onAddFolder={openFolderPicker} />
@@ -375,7 +467,9 @@ export default function App() {
           </p>
           {view === 'trash' && trashed.length > 0 && (
             <>
-              <p className="text-sm text-muted">Les fichiers ne sont jamais supprimés de votre disque.</p>
+              <p className="text-sm text-muted">
+                {isDesktopApp ? 'Vider la corbeille met les fichiers dans la Corbeille du Mac.' : 'Les fichiers ne sont jamais supprimés de votre disque.'}
+              </p>
               <Button size="sm" variant="danger-soft" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={emptyTrash}>
                 Vider la corbeille
               </Button>
@@ -460,7 +554,20 @@ export default function App() {
       );
     }
     if (view === 'folders') {
-      return <FoldersView items={loadedItems} excluded={excluded} onSetExcluded={library.setFolderExcluded} onRemoveRoot={library.removeFolder} onAddFolder={openFolderPicker} />;
+      return (
+        <FoldersView
+          items={loadedItems}
+          excluded={excluded}
+          onSetExcluded={library.setFolderExcluded}
+          onRemoveRoot={library.removeFolder}
+          onAddFolder={openFolderPicker}
+          folders={library.folders}
+          missing={library.missingFolders}
+          onRefreshFolder={(path) => library.importFolders([path], 'refresh')}
+          onRevealFolder={(path) => void revealInFinder(path)}
+          onForgetFolder={library.forgetFolder}
+        />
+      );
     }
     if (isPlaces && hasLibrary) {
       return (
@@ -530,7 +637,7 @@ export default function App() {
                 library.removeFromAlbum(currentAlbum.id, selectedIds);
                 setSelection(null);
               }}
-              onDownload={downloadSelection}
+              onDownload={() => void downloadSelection()}
               onTrash={() => {
                 library.moveToTrash(selectedIds);
                 setSelection(null);
@@ -568,7 +675,7 @@ export default function App() {
         </main>
       </div>
 
-      <FolderPicker inputRef={folderInputRef} onFiles={(files) => library.importSources(fromFileList(files))} />
+      {!isDesktopApp && <FolderPicker inputRef={folderInputRef} onFiles={(files) => library.importSources(fromFileList(files))} />}
 
       {viewer && viewerItems.length > 0 && (
         <ErrorBoundary FallbackComponent={ViewerFallback} onReset={() => setViewer(null)}>
@@ -592,6 +699,7 @@ export default function App() {
             badges={settings.badges}
             mapStyle={settings.mapStyle}
             placeNames={settings.placeNames}
+            onCopySaved={(written, original) => void library.addWrittenFile(written, original)}
           />
         </ErrorBoundary>
       )}

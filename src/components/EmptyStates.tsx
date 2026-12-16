@@ -2,6 +2,7 @@ import { FolderPlus, ShieldCheck, Upload } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ContourArt } from './Brand';
 import { Button } from './ui/Button';
+import { isDesktopApp } from '../platform/desktop';
 
 export function Welcome({ onAddFolder }: { onAddFolder: () => void }) {
   return (
@@ -25,11 +26,19 @@ export function Welcome({ onAddFolder }: { onAddFolder: () => void }) {
 
         <div className="mt-12 flex max-w-[56ch] gap-3 rounded-xl border border-line bg-surface/85 p-4 backdrop-blur-sm">
           <ShieldCheck className="mt-0.5 size-5 shrink-0 text-success" aria-hidden />
-          <p className="text-[15px] leading-relaxed text-muted">
-            <strong className="font-semibold text-ink">Vos fichiers restent sur cet ordinateur.</strong> Ils sont lus par votre
-            navigateur et jamais envoyés en ligne. Seuls les fonds de carte et, si vous le souhaitez, le nom des lieux viennent
-            d’OpenStreetMap. Vos favoris, albums et réglages sont mémorisés : rouvrez le même dossier pour les retrouver.
-          </p>
+          {isDesktopApp ? (
+            <p className="text-[15px] leading-relaxed text-muted">
+              <strong className="font-semibold text-ink">Vos fichiers restent sur ce Mac.</strong> MetaMap les lit directement sur le
+              disque et ne les envoie jamais en ligne. Seuls les fonds de carte et, si vous le souhaitez, le nom des lieux viennent
+              d’OpenStreetMap. Les dossiers ajoutés sont rouverts à chaque lancement.
+            </p>
+          ) : (
+            <p className="text-[15px] leading-relaxed text-muted">
+              <strong className="font-semibold text-ink">Vos fichiers restent sur cet ordinateur.</strong> Ils sont lus par votre
+              navigateur et jamais envoyés en ligne. Seuls les fonds de carte et, si vous le souhaitez, le nom des lieux viennent
+              d’OpenStreetMap. Vos favoris, albums et réglages sont mémorisés : rouvrez le même dossier pour les retrouver.
+            </p>
+          )}
         </div>
       </div>
     </div>
@@ -53,7 +62,7 @@ export function DropOverlay() {
       <div className="flex h-full max-h-[420px] w-full max-w-2xl flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed border-accent bg-surface/70 text-center">
         <Upload className="size-10 text-accent" strokeWidth={1.5} />
         <p className="font-display text-2xl font-semibold tracking-tight">Déposez le dossier pour l’ajouter</p>
-        <p className="text-muted">Les photos et vidéos qu’il contient seront lues sur cet ordinateur.</p>
+        <p className="text-muted">Les photos et vidéos qu’il contient seront lues sur {isDesktopApp ? 'ce Mac' : 'cet ordinateur'}.</p>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import type { MediaItem } from '../types';
 import { convertHeicToJpeg, decodeBitmap, readEmbeddedThumbnail } from './imageDecoding';
 import { isHeic } from './files';
 import { createLimiter } from './utils';
+import { isDesktopApp, nativeThumbnailUrl } from '../platform/desktop';
 
 export interface Thumbnail {
   url: string;
@@ -16,7 +17,7 @@ const CACHE_LIMIT = 2500;
 const VIDEO_TIMEOUT_MS = 10_000;
 
 // Décoder des dizaines de photos de 12 Mpx en même temps sature la mémoire : on limite.
-const runImageTask = createLimiter(3);
+const runImageTask = createLimiter(isDesktopApp ? 6 : 3);
 const runVideoTask = createLimiter(2);
 
 const cache = new Map<string, Thumbnail>();
@@ -73,20 +74,44 @@ async function thumbnailFromBlob(blob: Blob, knownHeight: number): Promise<Thumb
   }
 }
 
+/** Côté le plus long demandé à macOS pour obtenir une vignette de TARGET_HEIGHT pixels de haut. */
+function nativeMaxPixelSize(item: MediaItem): number {
+  if (item.width > 0 && item.height > 0) {
+    const longest = Math.max(item.width, item.height);
+    return Math.min(MAX_WIDTH, Math.max(TARGET_HEIGHT, (TARGET_HEIGHT * longest) / item.height));
+  }
+  return 600;
+}
+
+/**
+ * Application Mac : vignette fabriquée par macOS (ImageIO pour les photos, AVFoundation pour les
+ * vidéos) et gardée sur le disque d'une session à l'autre.
+ */
+async function nativeThumbnail(item: MediaItem): Promise<Thumbnail | null> {
+  if (!item.file.path) return null;
+  const response = await fetch(nativeThumbnailUrl(item.file.path, nativeMaxPixelSize(item), item.lastModified));
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  const width = Number(response.headers.get('X-Width')) || item.width;
+  const height = Number(response.headers.get('X-Height')) || item.height;
+  return { url: URL.createObjectURL(blob), width, height };
+}
+
 async function imageThumbnail(item: MediaItem): Promise<Thumbnail | null> {
+  const blob = await item.file.blob();
   try {
-    return await thumbnailFromBlob(item.file, item.height);
+    return await thumbnailFromBlob(blob, item.height);
   } catch {
     // Format non lisible directement par le navigateur.
   }
   if (isHeic(item.name)) {
     try {
-      return await thumbnailFromBlob(await convertHeicToJpeg(item.file, 0.7), item.height);
+      return await thumbnailFromBlob(await convertHeicToJpeg(blob, 0.7), item.height);
     } catch {
       // On tente encore la miniature intégrée.
     }
   }
-  const embedded = await readEmbeddedThumbnail(item.file);
+  const embedded = await readEmbeddedThumbnail(item.file.exifInput);
   if (embedded) {
     try {
       return await thumbnailFromBlob(embedded, 0);
@@ -97,10 +122,12 @@ async function imageThumbnail(item: MediaItem): Promise<Thumbnail | null> {
   return null;
 }
 
-function videoThumbnail(item: MediaItem): Promise<Thumbnail | null> {
+async function videoThumbnail(item: MediaItem): Promise<Thumbnail | null> {
+  // Dans l'application, la vidéo est lue directement sur le disque ; dans le navigateur, via une adresse provisoire.
+  const directUrl = item.file.directUrl;
+  const url = directUrl ?? URL.createObjectURL(await item.file.blob());
   return new Promise((resolve) => {
     const video = document.createElement('video');
-    const url = URL.createObjectURL(item.file);
     let settled = false;
 
     const finish = (thumbnail: Thumbnail | null) => {
@@ -109,11 +136,13 @@ function videoThumbnail(item: MediaItem): Promise<Thumbnail | null> {
       clearTimeout(timer);
       video.removeAttribute('src');
       video.load();
-      URL.revokeObjectURL(url);
+      if (!directUrl) URL.revokeObjectURL(url);
       resolve(thumbnail);
     };
 
     const timer = setTimeout(() => finish(null), VIDEO_TIMEOUT_MS);
+    // Autorise la copie de l'image dans un canevas quand la vidéo vient du disque (autre origine).
+    if (directUrl) video.crossOrigin = 'anonymous';
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
@@ -129,6 +158,17 @@ function videoThumbnail(item: MediaItem): Promise<Thumbnail | null> {
   });
 }
 
+/** Application Mac : macOS d'abord ; s'il ne sait pas lire le fichier, décodage dans la page. */
+async function withNativeFirst(item: MediaItem): Promise<Thumbnail | null> {
+  try {
+    const native = await nativeThumbnail(item);
+    if (native) return native;
+  } catch {
+    // On essaie le décodage dans la page.
+  }
+  return item.kind === 'video' ? runVideoTask(() => videoThumbnail(item)) : imageThumbnail(item);
+}
+
 /** Miniature déjà prête (sans calcul), ou undefined. */
 export function peekThumbnail(item: MediaItem): Thumbnail | undefined {
   return cache.get(keyOf(item));
@@ -142,7 +182,11 @@ export function getThumbnail(item: MediaItem): Promise<Thumbnail | null> {
 
   let promise = pending.get(key);
   if (!promise) {
-    const task = item.kind === 'video' ? () => runVideoTask(() => videoThumbnail(item)) : () => runImageTask(() => imageThumbnail(item));
+    const task = isDesktopApp
+      ? () => runImageTask(() => withNativeFirst(item))
+      : item.kind === 'video'
+        ? () => runVideoTask(() => videoThumbnail(item))
+        : () => runImageTask(() => imageThumbnail(item));
     promise = task()
       .catch(() => null)
       .then((thumbnail) => {

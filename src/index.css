@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
+/* Application Mac : la barre de titre est intégrée à la fenêtre (boutons rouge, orange, vert en haut à gauche). */
+@custom-variant desktop (&:where(.desktop-app, .desktop-app *));
 
 /*
  * Jetons de design. Les couleurs sont des variables CSS : le mode sombre les redéfinit

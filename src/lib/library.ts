@@ -287,14 +287,28 @@ export function planImport(sources: SourceFile[], existing: MediaItem[], knownRo
 
   if (prefix === null) return { root, dir, sources: normalized, status: 'new' };
 
+  return { root, dir, sources: normalized, status: sameContent(existing, dir, normalized) ? 'unchanged' : 'changed' };
+}
+
+/** Les éléments chargés sous `dir` correspondent-ils exactement à ces fichiers (mêmes tailles et dates) ? */
+function sameContent(existing: MediaItem[], dir: string, sources: SourceFile[]): boolean {
   const current = existing.filter((item) => isUnder(item.id, dir));
   const currentById = new Map(current.map((item) => [item.id, item]));
-  const unchanged =
-    current.length === normalized.length &&
-    normalized.every((source) => {
+  return (
+    current.length === sources.length &&
+    sources.every((source) => {
       const item = currentById.get(source.path);
       return item !== undefined && item.size === source.file.size && item.lastModified === source.file.lastModified;
-    });
+    })
+  );
+}
 
-  return { root, dir, sources: normalized, status: unchanged ? 'unchanged' : 'changed' };
+/**
+ * Application Mac : l'emplacement exact du dossier est connu, il n'y a rien à deviner.
+ * `dir` est le chemin du dossier dans la bibliothèque (« Photos » ou « Photos/2023 »).
+ */
+export function planFolderImport(sources: SourceFile[], existing: MediaItem[], dir: string): ImportPlan {
+  const known = existing.some((item) => isUnder(item.id, dir));
+  const status = !known ? 'new' : sameContent(existing, dir, sources) ? 'unchanged' : 'changed';
+  return { root: rootOf(dir), dir, sources, status };
 }

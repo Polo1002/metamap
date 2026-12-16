@@ -1,3 +1,4 @@
+import type { MediaFile } from './mediaFile';
 import type { Area } from 'react-easy-crop';
 
 export interface Adjustments {
@@ -15,6 +16,8 @@ export const filterCss = ({ brightness, contrast, saturation }: Adjustments) =>
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    // Image lue sur le disque par l'application Mac (autre origine) : nécessaire pour l'exporter depuis un canevas.
+    if (!/^(blob|data):/.test(url)) image.crossOrigin = 'anonymous';
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error('Image illisible'));
     image.src = url;
@@ -87,12 +90,12 @@ function dataUrlToBlob(dataUrl: string): Blob {
  * L'orientation est remise à « normale » (l'image exportée est déjà tournée) et la miniature
  * intégrée, devenue fausse, est retirée.
  */
-export async function copyExif(original: File, edited: Blob, size: { width: number; height: number }): Promise<Blob> {
+export async function copyExif(original: MediaFile, edited: Blob, size: { width: number; height: number }): Promise<Blob> {
   const isJpeg = original.type === 'image/jpeg' || /\.(jpe?g|jfif)$/i.test(original.name);
   if (!isJpeg) return edited;
   try {
     const { default: piexif } = await import('piexifjs');
-    const exif = piexif.load(await blobToDataUrl(original));
+    const exif = piexif.load(await blobToDataUrl(await original.blob()));
     exif['0th'] = { ...exif['0th'], [piexif.ImageIFD.Orientation]: 1 };
     exif.Exif = { ...exif.Exif, [piexif.ExifIFD.PixelXDimension]: size.width, [piexif.ExifIFD.PixelYDimension]: size.height };
     exif['1st'] = {};

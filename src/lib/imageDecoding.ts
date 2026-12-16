@@ -1,5 +1,6 @@
 import exifr from 'exifr';
 import { isHeic } from './files';
+import type { MediaFile } from './mediaFile';
 import { withTimeout } from './utils';
 
 /**
@@ -36,11 +37,12 @@ async function canDecodeNatively(file: Blob): Promise<boolean> {
 }
 
 /** Version affichable d'un fichier image (le fichier lui-même, ou sa conversion JPEG pour les HEIC). */
-export async function getDisplayableImage(file: File, quality = 0.92): Promise<Blob> {
-  if (!isHeic(file.name)) return file;
-  if (nativeHeicSupport === null) nativeHeicSupport = await canDecodeNatively(file);
-  if (nativeHeicSupport) return file;
-  return convertHeicToJpeg(file, quality);
+export async function getDisplayableImage(file: MediaFile, quality = 0.92): Promise<Blob> {
+  const blob = await file.blob();
+  if (!isHeic(file.name)) return blob;
+  if (nativeHeicSupport === null) nativeHeicSupport = await canDecodeNatively(blob);
+  if (nativeHeicSupport) return blob;
+  return convertHeicToJpeg(blob, quality);
 }
 
 /** Décode une image en la réduisant si possible dès le décodage (moins de mémoire utilisée). */
@@ -61,7 +63,7 @@ export async function decodeBitmap(blob: Blob, targetHeight?: number): Promise<I
 }
 
 /** Miniature JPEG intégrée au fichier par l'appareil photo (secours pour TIFF et formats peu lisibles). */
-export async function readEmbeddedThumbnail(file: Blob): Promise<Blob | null> {
+export async function readEmbeddedThumbnail(file: Blob | string): Promise<Blob | null> {
   try {
     const data = await exifr.thumbnail(file);
     if (!data || data.byteLength === 0) return null;

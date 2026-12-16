@@ -86,7 +86,7 @@ export default function TopBar(props: TopBarProps) {
   }, []);
 
   return (
-    <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
+    <div data-tauri-drag-region className="flex h-16 items-center gap-3 px-4 sm:px-6 desktop:max-lg:pl-[88px]">
       <IconButton label="Ouvrir la navigation" onClick={props.onOpenMenu} className="lg:hidden">
         <MenuIcon />
       </IconButton>
@@ -120,7 +120,7 @@ export default function TopBar(props: TopBarProps) {
           )}
         </label>
       ) : (
-        <div className="flex-1" />
+        <div data-tauri-drag-region className="flex-1 self-stretch" />
       )}
 
       <div className="ml-auto flex shrink-0 items-center gap-1.5">

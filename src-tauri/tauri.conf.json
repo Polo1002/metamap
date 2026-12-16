@@ -1,0 +1,59 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "MetaMap",
+  "version": "2.0.0",
+  "identifier": "com.polo1002.metamap",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:3000",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MetaMap",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 760,
+        "minHeight": 540,
+        "center": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 20, "y": 26 },
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' blob: data: asset: http://asset.localhost thumb: http://thumb.localhost https://*.tile.openstreetmap.fr https://tile.openstreetmap.org",
+        "media-src": "'self' blob: asset: http://asset.localhost",
+        "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost thumb: http://thumb.localhost https://nominatim.openstreetmap.org",
+        "font-src": "'self' data:",
+        "worker-src": "'self' blob:"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "Photography",
+    "shortDescription": "Galerie photo et vidéo locale, avec carte des lieux",
+    "longDescription": "MetaMap classe les photos et vidéos de vos dossiers par mois, les place sur une carte grâce à leurs coordonnées GPS et affiche leurs métadonnées. Les fichiers restent sur votre Mac.",
+    "copyright": "© 2026 Paul Lahbabi",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
+    }
+  }
+}

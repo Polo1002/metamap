@@ -11,6 +11,9 @@ import { ErrorBoundary } from 'react-error-boundary';
 import App from './App';
 import { DialogProvider } from './components/ui/Dialog';
 import { ToasterProvider } from './components/ui/Toaster';
+import { isDesktopApp } from './platform/desktop';
+
+if (isDesktopApp) document.documentElement.classList.add('desktop-app');
 
 function CrashScreen({ error }: { error: unknown }) {
   return (
@@ -18,7 +21,9 @@ function CrashScreen({ error }: { error: unknown }) {
       <div className="max-w-lg">
         <h1 className="font-display text-3xl font-semibold tracking-tight">MetaMap s’est arrêté de façon inattendue</h1>
         <p className="mt-3 leading-relaxed text-muted">
-          Rechargez la page pour repartir. Vos favoris, albums et réglages sont conservés ; il faudra seulement rouvrir vos dossiers.
+          {isDesktopApp
+            ? 'Relancez MetaMap pour repartir. Vos dossiers, favoris, albums et réglages sont conservés.'
+            : 'Rechargez la page pour repartir. Vos favoris, albums et réglages sont conservés ; il faudra seulement rouvrir vos dossiers.'}
         </p>
         <pre className="mt-5 max-h-48 overflow-auto rounded-lg border border-line bg-surface p-3 text-sm whitespace-pre-wrap text-danger">
           {error instanceof Error ? error.message : String(error)}
@@ -28,7 +33,7 @@ function CrashScreen({ error }: { error: unknown }) {
           onClick={() => window.location.reload()}
           className="mt-5 h-10 rounded-lg bg-accent px-4 font-medium text-on-accent hover:bg-accent-strong"
         >
-          Recharger la page
+          {isDesktopApp ? 'Relancer' : 'Recharger la page'}
         </button>
       </div>
     </div>

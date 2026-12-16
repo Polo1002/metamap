@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 import type { MediaItem, SourceFile } from '../types';
 import { groupByRoot, isMediaSource } from './files';
 import { formatBytes, formatDuration } from './format';
-import { buildFolderTree, filterByView, groupItems, planImport, qualityOf, searchItems, sortItems } from './library';
+import { buildFolderTree, filterByView, groupItems, planFolderImport, planImport, qualityOf, searchItems, sortItems } from './library';
+import { fromBrowserFile, type MediaFile } from './mediaFile';
 import { isExcluded, isUnder } from './paths';
 import { normalizeNav } from './settings';
 
 const LAST_MODIFIED = 1_700_000_000_000;
 
-function fakeFile(name: string, size: number, lastModified = LAST_MODIFIED): File {
-  return new File([new Uint8Array(size)], name, { lastModified });
+function fakeFile(name: string, size: number, lastModified = LAST_MODIFIED): MediaFile {
+  return fromBrowserFile(new File([new Uint8Array(size)], name, { lastModified }));
 }
 
 function source(path: string, size = 100, lastModified = LAST_MODIFIED): SourceFile {
@@ -97,6 +98,25 @@ describe('planImport', () => {
   it('traite un dossier racine de même nom comme une mise à jour', () => {
     const plan = planImport([source('Photos/autre.jpg', 1234)], existing, roots);
     expect(plan).toMatchObject({ dir: 'Photos', status: 'changed' });
+  });
+});
+
+describe('planFolderImport (application Mac)', () => {
+  const existing = [item('Photos/2023/a.jpg'), item('Photos/2023/b.jpg', { size: 200 }), item('Archives/Photos/2023/a.jpg')];
+
+  it('reconnaît un dossier inconnu sans le confondre avec un homonyme', () => {
+    const plan = planFolderImport([source('Voyages/a.jpg')], existing, 'Voyages');
+    expect(plan).toMatchObject({ root: 'Voyages', dir: 'Voyages', status: 'new' });
+  });
+
+  it('détecte un sous-dossier inchangé ou modifié', () => {
+    const same = [source('Photos/2023/a.jpg'), source('Photos/2023/b.jpg', 200)];
+    expect(planFolderImport(same, existing, 'Photos/2023').status).toBe('unchanged');
+    expect(planFolderImport([source('Photos/2023/a.jpg')], existing, 'Photos/2023').status).toBe('changed');
+  });
+
+  it('accepte un dossier devenu vide', () => {
+    expect(planFolderImport([], existing, 'Photos/2023')).toMatchObject({ dir: 'Photos/2023', status: 'changed', sources: [] });
   });
 });
 

@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronUp, Monitor, Moon, Sun } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { MapStyle, NavItemConfig, NavSection, Settings, ThemeMode } from '../types';
-import { formatCount } from '../lib/format';
+import { formatBytes, formatCount } from '../lib/format';
+import { clearThumbnailCache, isDesktopApp, thumbnailCacheSize } from '../platform/desktop';
 import { TILE_LAYERS } from '../lib/mapTiles';
 import { DEFAULT_SETTINGS, LOCKED_VIEWS, NAV_LABELS, NAV_SECTION_LABELS } from '../lib/settings';
 import { cn } from '../lib/utils';
@@ -49,6 +50,46 @@ const THEMES: Array<{ value: ThemeMode; label: string; icon: ReactNode }> = [
 ];
 
 const selectClass = 'h-9 rounded-lg border border-line bg-surface px-3 text-[15px] text-ink focus:border-accent focus:outline-none';
+
+/** Application Mac : place occupée par les vignettes gardées sur le disque. */
+function ThumbnailCacheRow() {
+  const [size, setSize] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    thumbnailCacheSize()
+      .then((bytes) => {
+        if (!cancelled) setSize(bytes);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const clear = async () => {
+    setBusy(true);
+    try {
+      await clearThumbnailCache();
+      setSize(0);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SettingRow
+      label="Vignettes enregistrées"
+      hint={`${size === null ? 'Calcul…' : formatBytes(size)} sur ce Mac. Elles rendent l’affichage immédiat ; MetaMap les refait au besoin.`}
+      control={
+        <Button size="sm" disabled={busy || !size} onClick={() => void clear()}>
+          Effacer
+        </Button>
+      }
+    />
+  );
+}
 
 export default function SettingsView({ settings, onChange, hiddenCount, onUnhideAll, libraryCount, onClearLibrary }: SettingsViewProps) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
@@ -173,22 +214,36 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
         </div>
       </Section>
 
-      <Section title="Données" description="Favoris, albums, corbeille et réglages sont enregistrés dans ce navigateur, sur cet ordinateur.">
-        <SettingRow
-          label="Éléments supprimés de la corbeille"
-          hint={hiddenCount > 0 ? `${formatCount(hiddenCount, 'élément masqué', 'éléments masqués')} définitivement.` : 'Aucun élément masqué.'}
-          control={
-            <Button size="sm" disabled={hiddenCount === 0} onClick={onUnhideAll}>
-              Tout réafficher
-            </Button>
-          }
-        />
+      <Section
+        title="Données"
+        description={
+          isDesktopApp
+            ? 'Favoris, albums, corbeille et réglages sont enregistrés sur ce Mac.'
+            : 'Favoris, albums, corbeille et réglages sont enregistrés dans ce navigateur, sur cet ordinateur.'
+        }
+      >
+        {(!isDesktopApp || hiddenCount > 0) && (
+          <SettingRow
+            label="Éléments supprimés de la corbeille"
+            hint={hiddenCount > 0 ? `${formatCount(hiddenCount, 'élément masqué', 'éléments masqués')} définitivement.` : 'Aucun élément masqué.'}
+            control={
+              <Button size="sm" disabled={hiddenCount === 0} onClick={onUnhideAll}>
+                Tout réafficher
+              </Button>
+            }
+          />
+        )}
+        {isDesktopApp && <ThumbnailCacheRow />}
         <SettingRow
           label="Bibliothèque"
-          hint="Décharge tous les dossiers. Vos fichiers, favoris et albums sont conservés."
+          hint={
+            isDesktopApp
+              ? 'Retire tous les dossiers de MetaMap : ils ne seront plus rouverts au lancement. Vos fichiers ne sont pas touchés.'
+              : 'Décharge tous les dossiers. Vos fichiers, favoris et albums sont conservés.'
+          }
           control={
             <Button size="sm" variant="danger-soft" disabled={libraryCount === 0} onClick={onClearLibrary}>
-              Tout décharger
+              {isDesktopApp ? 'Tout retirer' : 'Tout décharger'}
             </Button>
           }
         />

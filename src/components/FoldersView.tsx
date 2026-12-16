@@ -1,4 +1,4 @@
-import { ChevronRight, Folder, FolderMinus, FolderPlus, RefreshCw } from 'lucide-react';
+import { ChevronRight, Folder, FolderMinus, FolderPlus, FolderSearch, FolderX, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { MediaItem } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
@@ -8,6 +8,8 @@ import { cn } from '../lib/utils';
 import { EmptyView } from './EmptyStates';
 import { Button } from './ui/Button';
 import { Switch } from './ui/Switch';
+import type { LinkedFolder } from '../hooks/useLibrary';
+import { isDesktopApp } from '../platform/desktop';
 
 interface FoldersViewProps {
   items: MediaItem[];
@@ -15,6 +17,12 @@ interface FoldersViewProps {
   onSetExcluded: (dir: string, excluded: boolean) => void;
   onRemoveRoot: (root: string) => void;
   onAddFolder: () => void;
+  /** Application Mac : dossiers suivis sur le disque. */
+  folders?: LinkedFolder[];
+  missing?: ReadonlySet<string>;
+  onRefreshFolder?: (path: string) => void;
+  onRevealFolder?: (path: string) => void;
+  onForgetFolder?: (path: string) => void;
 }
 
 function FolderRow({
@@ -80,7 +88,44 @@ function FolderRow({
   );
 }
 
-export default function FoldersView({ items, excluded, onSetExcluded, onRemoveRoot, onAddFolder }: FoldersViewProps) {
+function MissingFolders({ folders, onForget }: { folders: LinkedFolder[]; onForget?: (path: string) => void }) {
+  if (folders.length === 0) return null;
+  return (
+    <section className="rounded-2xl border border-danger/30 bg-danger-soft/40 px-5 py-4">
+      <h2 className="font-display text-lg font-semibold tracking-tight">{folders.length > 1 ? 'Dossiers introuvables' : 'Dossier introuvable'}</h2>
+      <p className="mt-1 max-w-[64ch] text-sm leading-relaxed text-muted">
+        Ils sont peut-être sur un disque débranché. Rebranchez-le puis relancez MetaMap, ou arrêtez de les suivre.
+      </p>
+      <ul className="mt-3 flex flex-col gap-2">
+        {folders.map((folder) => (
+          <li key={folder.path} className="flex flex-wrap items-center gap-3">
+            <FolderX className="size-[18px] shrink-0 text-danger" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{folder.label}</p>
+              <p className="truncate text-sm text-muted">{folder.path}</p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => onForget?.(folder.path)}>
+              Ne plus suivre
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export default function FoldersView({
+  items,
+  excluded,
+  onSetExcluded,
+  onRemoveRoot,
+  onAddFolder,
+  folders = [],
+  missing,
+  onRefreshFolder,
+  onRevealFolder,
+  onForgetFolder,
+}: FoldersViewProps) {
   const tree = useMemo(() => buildFolderTree(items), [items]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(tree.map((node) => node.path)));
 
@@ -91,6 +136,17 @@ export default function FoldersView({ items, excluded, onSetExcluded, onRemoveRo
       else next.add(path);
       return next;
     });
+
+  const missingFolders = folders.filter((folder) => missing?.has(folder.path));
+  const linkedByLabel = new Map(folders.map((folder) => [folder.label, folder]));
+
+  if (tree.length === 0 && missingFolders.length > 0) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 pt-2 pb-16 sm:px-6">
+        <MissingFolders folders={missingFolders} onForget={onForgetFolder} />
+      </div>
+    );
+  }
 
   if (tree.length === 0) {
     return (
@@ -111,13 +167,16 @@ export default function FoldersView({ items, excluded, onSetExcluded, onRemoveRo
   return (
     <div className="mx-auto max-w-4xl px-4 pt-2 pb-16 sm:px-6">
       <p className="mb-6 max-w-[64ch] leading-relaxed text-muted">
-        Masquez un dossier pour le retirer de la galerie et de la carte sans le décharger. Pour prendre en compte des fichiers
-        ajoutés ou supprimés sur le disque, ouvrez à nouveau le dossier : seuls les changements sont relus.
+        {isDesktopApp
+          ? 'MetaMap rouvre ces dossiers à chaque lancement et ne relit que les fichiers ajoutés ou modifiés. Masquez un sous-dossier pour le retirer de la galerie et de la carte sans toucher aux fichiers.'
+          : 'Masquez un dossier pour le retirer de la galerie et de la carte sans le décharger. Pour prendre en compte des fichiers ajoutés ou supprimés sur le disque, ouvrez à nouveau le dossier : seuls les changements sont relus.'}
       </p>
 
       <div className="flex flex-col gap-5">
+        <MissingFolders folders={missingFolders} onForget={onForgetFolder} />
         {tree.map((root) => {
           const hiddenCount = items.filter((item) => isUnder(item.id, root.path) && isExcluded(item.id, excluded)).length;
+          const linked = linkedByLabel.get(root.path);
           return (
             <section key={root.path} className="rounded-2xl border border-line bg-surface">
               <header className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-4">
@@ -127,10 +186,22 @@ export default function FoldersView({ items, excluded, onSetExcluded, onRemoveRo
                     {formatCount(root.count, 'élément')}, {formatBytes(root.size)}
                     {hiddenCount > 0 && `, dont ${hiddenCount.toLocaleString('fr-FR')} masqué${hiddenCount > 1 ? 's' : ''}`}
                   </p>
+                  {linked && <p className="truncate text-sm text-faint" title={linked.path}>{linked.path}</p>}
                 </div>
-                <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={onAddFolder} title="Rouvrez ce dossier pour l’actualiser">
-                  Actualiser
-                </Button>
+                {linked ? (
+                  <>
+                    <Button size="sm" variant="ghost" icon={<FolderSearch className="size-4" />} onClick={() => onRevealFolder?.(linked.path)}>
+                      Afficher dans le Finder
+                    </Button>
+                    <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => onRefreshFolder?.(linked.path)} title="Relire les fichiers ajoutés, modifiés ou supprimés">
+                      Actualiser
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={onAddFolder} title="Rouvrez ce dossier pour l’actualiser">
+                    Actualiser
+                  </Button>
+                )}
                 <Button size="sm" variant="danger-soft" icon={<FolderMinus className="size-4" />} onClick={() => onRemoveRoot(root.path)}>
                   Retirer
                 </Button>

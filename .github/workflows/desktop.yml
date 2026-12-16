@@ -1,0 +1,38 @@
+name: Application Mac
+
+# Contrôle du code Rust de l'application Mac, seulement quand il change
+# (les machines macOS de GitHub coûtent dix fois plus de minutes que Linux).
+on:
+  push:
+    branches: [main]
+    paths: ['src-tauri/**', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['src-tauri/**', '.github/workflows/desktop.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # L'interface compilée est intégrée à l'application : elle doit exister avant la compilation Rust.
+      - run: npx vite build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Mise en forme
+        working-directory: src-tauri
+        run: cargo fmt --check
+      - name: Analyse (clippy)
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings

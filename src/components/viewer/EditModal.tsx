@@ -1,9 +1,10 @@
-import { Download, Loader2, RotateCcw, RotateCw, X } from 'lucide-react';
+import { Download, Loader2, RotateCcw, RotateCw, Save, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import Cropper, { type Area } from 'react-easy-crop';
 import type { MediaItem } from '../../types';
 import { copyExif, DEFAULT_ADJUSTMENTS, filterCss, renderEditedImage, type Adjustments } from '../../lib/imageEditor';
 import { cn, downloadBlob } from '../../lib/utils';
+import { isDesktopApp, revealInFinder, saveNextTo, type WrittenFile } from '../../platform/desktop';
 import { Button, IconButton } from '../ui/Button';
 import { useToast } from '../ui/Toaster';
 
@@ -11,6 +12,8 @@ interface EditModalProps {
   item: MediaItem;
   imageUrl: string;
   onClose: () => void;
+  /** Application Mac : copie enregistrée à côté de l'original. */
+  onCopySaved?: (written: WrittenFile, original: MediaItem) => void;
 }
 
 type AspectChoice = 'original' | 'square' | '4:3' | '3:2' | '16:9' | 'portrait';
@@ -61,7 +64,7 @@ function baseName(name: string) {
 }
 
 /** Retouche simple d'une copie : recadrage, rotation, lumière. L'original n'est jamais modifié. */
-export default function EditModal({ item, imageUrl, onClose }: EditModalProps) {
+export default function EditModal({ item, imageUrl, onClose, onCopySaved }: EditModalProps) {
   const notify = useToast();
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -92,12 +95,27 @@ export default function EditModal({ item, imageUrl, onClose }: EditModalProps) {
       const edited = await renderEditedImage(imageUrl, area, adjustments);
       const withExif = await copyExif(item.file, edited, { width: Math.round(area.width), height: Math.round(area.height) });
       const filename = `${baseName(item.name)}-retouche.jpg`;
-      downloadBlob(withExif, filename);
-      notify({ tone: 'success', title: 'Copie retouchée enregistrée', description: `« ${filename} » est dans vos téléchargements. L’original n’a pas été modifié.` });
+      if (isDesktopApp && item.file.path) {
+        const written = await saveNextTo(item.file.path, filename, withExif);
+        onCopySaved?.(written, item);
+        notify({
+          tone: 'success',
+          title: 'Copie retouchée enregistrée',
+          description: `« ${written.path.split('/').pop()} » est à côté de l’original, qui n’a pas été modifié.`,
+          action: { label: 'Afficher dans le Finder', onClick: () => void revealInFinder(written.path) },
+        });
+      } else {
+        downloadBlob(withExif, filename);
+        notify({ tone: 'success', title: 'Copie retouchée enregistrée', description: `« ${filename} » est dans vos téléchargements. L’original n’a pas été modifié.` });
+      }
       onClose();
     } catch (error) {
       console.error(error);
-      notify({ tone: 'error', title: 'La copie n’a pas pu être créée', description: 'L’image est peut-être trop grande pour ce navigateur.' });
+      notify({
+        tone: 'error',
+        title: 'La copie n’a pas pu être créée',
+        description: isDesktopApp ? 'Vérifiez que le dossier de la photo accepte l’écriture.' : 'L’image est peut-être trop grande pour ce navigateur.',
+      });
       setSaving(false);
     }
   };
@@ -106,7 +124,7 @@ export default function EditModal({ item, imageUrl, onClose }: EditModalProps) {
 
   return (
     <div className="fixed inset-0 z-[150] flex animate-fade-in flex-col bg-[#0d100f] text-white" role="dialog" aria-modal="true" aria-label={`Retouche de ${item.name}`}>
-      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-white/10 px-3">
+      <div data-tauri-drag-region className="flex h-16 shrink-0 items-center gap-3 border-b border-white/10 px-3 desktop:pl-[84px]">
         <IconButton tone="onDark" label="Fermer sans enregistrer (Échap)" onClick={onClose} disabled={saving}>
           <X />
         </IconButton>
@@ -114,8 +132,13 @@ export default function EditModal({ item, imageUrl, onClose }: EditModalProps) {
           <p className="font-medium">Retoucher une copie</p>
           <p className="truncate text-[13px] text-white/55">{item.name}</p>
         </div>
-        <Button variant="primary" onClick={save} disabled={!area || saving} icon={saving ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}>
-          {saving ? 'Création de la copie…' : 'Télécharger la copie'}
+        <Button
+          variant="primary"
+          onClick={save}
+          disabled={!area || saving}
+          icon={saving ? <Loader2 className="size-4 animate-spin" /> : isDesktopApp ? <Save className="size-4" /> : <Download className="size-4" />}
+        >
+          {saving ? 'Création de la copie…' : isDesktopApp ? 'Enregistrer la copie' : 'Télécharger la copie'}
         </Button>
       </div>
 
@@ -197,7 +220,9 @@ export default function EditModal({ item, imageUrl, onClose }: EditModalProps) {
               Tout réinitialiser
             </Button>
             <p className="text-[13px] leading-relaxed text-white/50">
-              La copie est enregistrée en JPEG dans vos téléchargements, avec les métadonnées de l’original (date, appareil, lieu) quand c’est possible.
+              {isDesktopApp
+                ? 'La copie est enregistrée en JPEG à côté de l’original, avec ses métadonnées (date, appareil, lieu) quand c’est possible.'
+                : 'La copie est enregistrée en JPEG dans vos téléchargements, avec les métadonnées de l’original (date, appareil, lieu) quand c’est possible.'}
             </p>
           </div>
         </div>

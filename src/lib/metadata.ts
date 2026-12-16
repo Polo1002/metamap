@@ -1,6 +1,7 @@
 import exifr from 'exifr';
 import type { MediaInfo } from 'mediainfo.js';
 import type { MediaItem, SourceFile } from '../types';
+import type { MediaFile } from './mediaFile';
 import { detectKind, getExtension } from './files';
 import { readImageSize } from './imageSize';
 import {
@@ -57,12 +58,11 @@ async function resetMediaInfo() {
   }
 }
 
-async function analyzeVideo(file: File): Promise<Track[]> {
+async function analyzeVideo(file: MediaFile): Promise<Track[]> {
   return runVideoAnalysis(async () => {
     try {
       const mediaInfo = await getMediaInfo();
-      const readChunk = async (size: number, offset: number) =>
-        new Uint8Array(await file.slice(offset, offset + size).arrayBuffer());
+      const readChunk = (size: number, offset: number) => file.read(offset, Math.min(offset + size, file.size));
       const result = await withTimeout(mediaInfo.analyzeData(file.size, readChunk), VIDEO_TIMEOUT_MS, 'Analyse vidéo');
       return (result?.media?.track ?? []) as unknown as Track[];
     } catch (error) {
@@ -86,10 +86,12 @@ function toNumber(value: unknown): number | undefined {
 // Dimensions d'une vidéo via le navigateur (secours si MediaInfo échoue).
 // ---------------------------------------------------------------------------
 
-function probeVideoSize(file: File): Promise<{ width: number; height: number; duration?: number }> {
+async function probeVideoSize(file: MediaFile): Promise<{ width: number; height: number; duration?: number }> {
+  // Dans l'application, le fichier a déjà une adresse ; dans le navigateur, on en crée une provisoire.
+  const ownsUrl = !file.directUrl;
+  const url = file.directUrl ?? URL.createObjectURL(await file.blob());
   return new Promise((resolve) => {
     const video = document.createElement('video');
-    const url = URL.createObjectURL(file);
     let settled = false;
     const finish = (result: { width: number; height: number; duration?: number }) => {
       if (settled) return;
@@ -97,7 +99,7 @@ function probeVideoSize(file: File): Promise<{ width: number; height: number; du
       clearTimeout(timer);
       video.removeAttribute('src');
       video.load();
-      URL.revokeObjectURL(url);
+      if (ownsUrl) URL.revokeObjectURL(url);
       resolve(result);
     };
     // Codec non pris en charge (HEVC sous certains systèmes) : aucun événement n'arrive jamais.
@@ -146,7 +148,7 @@ async function extractImage(source: SourceFile): Promise<MediaItem> {
 
   try {
     const exif = (await withTimeout(
-      exifr.parse(source.file, {
+      exifr.parse(source.file.exifInput, {
         tiff: true,
         exif: true,
         gps: true,
@@ -340,7 +342,7 @@ export async function readAllMetadata(item: MediaItem): Promise<MetadataGroup[]>
   }
 
   const data = (await withTimeout(
-    exifr.parse(item.file, {
+    exifr.parse(item.file.exifInput, {
       tiff: true,
       exif: true,
       gps: true,

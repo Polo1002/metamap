@@ -1,8 +1,10 @@
+import type { MediaFile } from './lib/mediaFile';
+
 export type MediaKind = 'image' | 'video';
 
 /** Un fichier choisi par l'utilisateur, avec son chemin relatif complet (dossier racine compris). */
 export interface SourceFile {
-  file: File;
+  file: MediaFile;
   path: string;
 }
 
@@ -13,7 +15,7 @@ export interface MediaItem {
   root: string;
   /** Dossier parent, par exemple « Photos/2023 ». */
   dir: string;
-  file: File;
+  file: MediaFile;
   name: string;
   /** Extension en minuscules, sans le point. */
   ext: string;
