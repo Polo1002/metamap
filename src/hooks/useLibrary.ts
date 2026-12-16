@@ -7,6 +7,7 @@ import { extractMetadata } from '../lib/metadata';
 import { cacheKeyOf, deleteCached, fromRecord, readCachedUnder, syncCachedUnder, toRecord, type CachedRecord } from '../lib/metadataCache';
 import { basename, dirname, isUnder } from '../lib/paths';
 import { isStringArray, usePersistentState, readStored } from '../lib/storage';
+import { afterNextPaint, perfRecord, perfTimer } from '../lib/perf';
 import { releaseThumbnails } from '../lib/thumbnails';
 import { createId } from '../lib/utils';
 import { isDesktopApp, launchPaths, moveToMacTrash, nativeFile, scanFolder, type ScanResult, type WrittenFile } from '../platform/desktop';
@@ -14,6 +15,9 @@ import type { ToastInput } from '../components/ui/Toaster';
 
 const INDEXING_CONCURRENCY = 4;
 const PROGRESS_INTERVAL_MS = 120;
+/** Nouveau dossier : premières photos affichées après ce délai, puis complétées à ce rythme pendant la lecture. */
+const FIRST_DISPLAY_MS = 400;
+const DISPLAY_INTERVAL_MS = 1000;
 
 /** Application Mac : dossier du disque mémorisé et rouvert à chaque lancement. */
 export interface LinkedFolder {
@@ -34,6 +38,10 @@ type ImportRequest = { kind: 'files'; sources: SourceFile[] } | { kind: 'folder'
 interface IndexResult {
   items: MediaItem[];
   failed: number;
+  /** Repris de la bibliothèque déjà affichée, du cache des métadonnées, ou lus dans le fichier. */
+  reused: number;
+  fromCache: number;
+  extracted: number;
 }
 
 async function indexSources(
@@ -43,11 +51,15 @@ async function indexSources(
     reuse: Map<string, MediaItem>;
     cached: Map<string, CachedRecord>;
     fresh: CachedRecord[];
-    onProgress: (done: number) => void;
+    /** Appelé après chaque fichier, avec les éléments déjà prêts (liste en cours de remplissage). */
+    onProgress: (done: number, items: readonly MediaItem[]) => void;
   },
 ): Promise<IndexResult> {
   const items: MediaItem[] = [];
   let failed = 0;
+  let reused = 0;
+  let fromCache = 0;
+  let extracted = 0;
   let done = 0;
   let cursor = 0;
 
@@ -61,17 +73,22 @@ async function indexSources(
         if (previous && previous.size === source.file.size && previous.lastModified === source.file.lastModified) {
           // Fichier inchangé depuis le dernier chargement : on garde ses métadonnées.
           items.push({ ...previous, file: source.file });
+          reused += 1;
         } else {
           const key = cacheKeyOf(source);
           const cached = fromRecord(options.cached.get(key), source);
           if (cached) {
             // Déjà lu lors d'une session précédente.
             items.push(cached);
+            fromCache += 1;
           } else {
+            const timer = perfTimer('extract');
             const item = await extractMetadata(source);
+            timer({ kind: item?.kind ?? 'illisible', ext: source.file.name.split('.').pop()?.toLowerCase() });
             if (item) {
               items.push(item);
               options.fresh.push(toRecord(key, item));
+              extracted += 1;
             } else {
               failed += 1;
             }
@@ -82,12 +99,12 @@ async function indexSources(
         failed += 1;
       }
       done += 1;
-      options.onProgress(done);
+      options.onProgress(done, items);
     }
   };
 
   await Promise.all(Array.from({ length: Math.min(INDEXING_CONCURRENCY, sources.length) }, worker));
-  return { items, failed };
+  return { items, failed, reused, fromCache, extracted };
 }
 
 /**
@@ -220,29 +237,60 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       setImportStatus({ folder: name, current: 0, total, queued: queueRef.current.length });
 
       const before = itemsRef.current.filter((item) => isUnder(item.id, plan.dir) || extraReplacedDirs.some((dir) => isUnder(item.id, dir)));
+      const importStart = performance.now();
+      const importTimer = perfTimer('import');
+
+      // Dossier absent de la bibliothèque : ses photos s'affichent au fur et à mesure de la lecture. Un
+      // dossier déjà affiché, lui, n'est remplacé qu'à la fin, pour ne rien faire disparaître en route.
+      const progressive = before.length === 0;
+      let shown = 0;
+      let lastShown = importStart;
+      const showPartial = (partial: MediaItem[]) => {
+        const first = shown === 0;
+        shown = partial.length;
+        updateItems((previous) => sortItems([...previous.filter((item) => !isUnder(item.id, plan.dir)), ...partial], 'date-desc'));
+        if (first) void afterNextPaint().then(() => perfRecord('import:first-items', { items: partial.length, ms: Math.round(performance.now() - importStart) }));
+      };
+      const cacheTimer = perfTimer('cache:read');
       const cached = await readCachedUnder(cachePrefix);
+      cacheTimer({ records: cached.size });
       const fresh: CachedRecord[] = [];
-      const result = await indexSources(plan.sources, {
+      const indexTimer = perfTimer('index');
+      // Les plus récents d'abord (date du fichier) : le haut de la galerie, trié du plus récent au plus
+      // ancien, se remplit dès le début et ne bouge plus pendant que la lecture continue plus bas.
+      const sources = progressive ? [...plan.sources].sort((a, b) => b.file.lastModified - a.file.lastModified) : plan.sources;
+      const result = await indexSources(sources, {
         signal: controller.signal,
         reuse: new Map(before.map((item) => [item.id, item])),
         cached,
         fresh,
-        onProgress: (done) => {
+        onProgress: (done, ready) => {
           const now = performance.now();
           if (done === total || now - lastUpdate > PROGRESS_INTERVAL_MS) {
             lastUpdate = now;
             setImportStatus({ folder: name, current: done, total, queued: queueRef.current.length });
           }
+          if (progressive && done < total && ready.length > shown && now - lastShown > (shown === 0 ? FIRST_DISPLAY_MS : DISPLAY_INTERVAL_MS)) {
+            lastShown = now;
+            showPartial(ready.slice());
+          }
         },
       });
       abortRef.current = null;
+      indexTimer({ files: total, reused: result.reused, fromCache: result.fromCache, extracted: result.extracted, failed: result.failed });
 
       if (controller.signal.aborted) {
+        if (shown > 0) {
+          // Retire les photos affichées pendant la lecture.
+          releaseThumbnails(itemsRef.current.filter((item) => isUnder(item.id, plan.dir)));
+          updateItems((previous) => previous.filter((item) => !isUnder(item.id, plan.dir)));
+        }
         notifyRef.current({ tone: 'info', title: `Import de « ${name} » annulé`, description: 'La bibliothèque est restée inchangée.' });
         return null;
       }
 
-      void syncCachedUnder(cachePrefix, fresh, new Set(plan.sources.map(cacheKeyOf)));
+      const writeTimer = perfTimer('cache:write');
+      void syncCachedUnder(cachePrefix, fresh, new Set(plan.sources.map(cacheKeyOf))).then(() => writeTimer({ records: fresh.length }));
       const keptIds = new Set(result.items.map((item) => item.id));
       releaseThumbnails(before.filter((item) => !keptIds.has(item.id)));
       const replaced = [plan.dir, ...extraReplacedDirs];
@@ -250,6 +298,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         sortItems([...previous.filter((item) => !replaced.some((dir) => isUnder(item.id, dir))), ...result.items], 'date-desc'),
       );
       setExcluded((previous) => previous.filter((dir) => !hidesDir(dir, plan.dir)));
+      void afterNextPaint().then(() => importTimer({ files: total, items: itemsRef.current.length, painted: true }));
       return { ...result, difference: result.items.length - before.length };
     },
     [setExcluded, updateItems],
@@ -312,7 +361,9 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
       let scan: ScanResult;
       try {
+        const scanTimer = perfTimer('scan');
         scan = await scanFolder(path);
+        scanTimer({ files: scan.files.length });
       } catch (error) {
         console.warn(error);
         if (/n’est pas un dossier/.test(String(error))) {
@@ -360,6 +411,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       setMissing(owner?.path ?? root, false);
 
       if (plan.status === 'unchanged' && absorbed.length === 0) {
+        perfRecord('import:unchanged', { files: sources.length });
         handleUnchanged(plan, mode !== 'add');
         return;
       }
