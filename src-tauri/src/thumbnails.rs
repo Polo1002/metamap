@@ -9,7 +9,7 @@ use crate::files::AllowedRoots;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
@@ -204,15 +204,30 @@ fn shard_dir(root: &Path, key: &str) -> PathBuf {
     root.join(&key[..2])
 }
 
-fn ok_response(jpeg: Vec<u8>, width: usize, height: usize) -> Response<Vec<u8>> {
+/// `source` : « cache » (déjà sur le disque) ou « rendu » ; `elapsed` sert au journal de mesures.
+fn ok_response(
+    jpeg: Vec<u8>,
+    width: usize,
+    height: usize,
+    source: &str,
+    elapsed: Duration,
+) -> Response<Vec<u8>> {
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "image/jpeg")
         .header("Cache-Control", "max-age=31536000, immutable")
         .header("Access-Control-Allow-Origin", "*")
-        .header("Access-Control-Expose-Headers", "X-Width, X-Height")
+        .header(
+            "Access-Control-Expose-Headers",
+            "X-Width, X-Height, X-Source, X-Elapsed-Ms",
+        )
         .header("X-Width", width.to_string())
         .header("X-Height", height.to_string())
+        .header("X-Source", source)
+        .header(
+            "X-Elapsed-Ms",
+            format!("{:.1}", elapsed.as_secs_f64() * 1000.0),
+        )
         .body(jpeg)
         .unwrap_or_default()
 }
@@ -226,6 +241,7 @@ fn error_response(status: StatusCode) -> Response<Vec<u8>> {
 }
 
 fn respond<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let started = Instant::now();
     let uri = request.uri();
     let encoded = uri.path().trim_start_matches('/');
     let Ok(path) = percent_encoding::percent_decode_str(encoded).decode_utf8() else {
@@ -251,7 +267,7 @@ fn respond<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Respon
         && let Some((cached, width, height)) = find_cached(shard, &key)
         && let Ok(jpeg) = fs::read(cached)
     {
-        return ok_response(jpeg, width, height);
+        return ok_response(jpeg, width, height, "cache", started.elapsed());
     }
 
     let rendered = std::panic::catch_unwind(|| render(&path, size))
@@ -274,7 +290,13 @@ fn respond<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Respon
             let _ = fs::remove_file(&temporary);
         }
     }
-    ok_response(thumbnail.jpeg, thumbnail.width, thumbnail.height)
+    ok_response(
+        thumbnail.jpeg,
+        thumbnail.width,
+        thumbnail.height,
+        "rendu",
+        started.elapsed(),
+    )
 }
 
 /// Gestionnaire de l'adresse `thumb://` : le travail se fait hors du fil principal.

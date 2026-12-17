@@ -2,6 +2,7 @@
 //! aux dossiers du Mac (mémorisés d'une session à l'autre), la Corbeille, l'enregistrement des
 //! retouches à côté de l'original et des vignettes fabriquées par macOS.
 
+mod bench;
 mod files;
 mod menu;
 mod thumbnails;
@@ -21,6 +22,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bench::bench_output,
+            bench::bench_write,
             files::scan_folder,
             files::read_file_range,
             files::move_to_trash,

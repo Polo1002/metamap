@@ -1,9 +1,11 @@
 import { Check, ImageOff, MapPinOff, Play, Star } from 'lucide-react';
-import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import type { BadgeSettings, MediaItem } from '../types';
 import { useInView } from '../hooks/useInView';
 import { formatCount, formatDuration } from '../lib/format';
+import { blocksBetween, layoutGallery, tileRatio, type GalleryBlock } from '../lib/galleryLayout';
 import { FEW_METADATA_THRESHOLD, hasLocation, qualityOf, type ItemGroup } from '../lib/library';
+import { perfRecord } from '../lib/perf';
 import { getThumbnail, peekThumbnail, type Thumbnail } from '../lib/thumbnails';
 import { cn } from '../lib/utils';
 
@@ -22,19 +24,30 @@ interface TileProps {
   onToggleSelect: (item: MediaItem, gesture: SelectGesture) => void;
 }
 
-function useThumbnail(item: MediaItem, visible: boolean) {
+/** Distance (px) entre un élément et l'écran : 0 s'il est visible. Sert à servir d'abord les vignettes à l'écran. */
+function distanceToScreen(element: Element | null): number {
+  if (!element?.isConnected) return Number.POSITIVE_INFINITY;
+  const rect = element.getBoundingClientRect();
+  if (rect.bottom < 0) return -rect.bottom;
+  if (rect.top > window.innerHeight) return rect.top - window.innerHeight;
+  return 0;
+}
+
+/**
+ * Miniature d'une vignette proche de l'écran. Une vignette qui s'éloigne (défilement rapide) retire
+ * sa demande si elle n'a pas encore commencé : la file ne garde que ce qu'on va voir.
+ */
+function useThumbnail(item: MediaItem, visible: boolean, priority: () => number) {
   const [state, setState] = useState<{ key: MediaItem; thumbnail: Thumbnail | null; failed: boolean } | null>(null);
 
   useEffect(() => {
     if (!visible || peekThumbnail(item)) return;
-    let cancelled = false;
-    getThumbnail(item).then((thumbnail) => {
-      if (!cancelled) setState({ key: item, thumbnail, failed: !thumbnail });
+    const controller = new AbortController();
+    getThumbnail(item, { signal: controller.signal, priority }).then((thumbnail) => {
+      if (!controller.signal.aborted) setState({ key: item, thumbnail, failed: !thumbnail });
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [item, visible]);
+    return () => controller.abort();
+  }, [item, visible, priority]);
 
   const cached = visible ? peekThumbnail(item) : undefined;
   if (cached) return { thumbnail: cached, failed: false };
@@ -89,11 +102,11 @@ export function MediaBadges({ item, badges }: { item: MediaItem; badges: BadgeSe
 const Tile = memo(function Tile({ item, favorite, selecting, selected, badges, rowHeight, onOpen, onToggleSelect }: TileProps) {
   const ref = useRef<HTMLDivElement>(null);
   const visible = useInView(ref);
-  const { thumbnail, failed } = useThumbnail(item, visible);
+  const priority = useCallback(() => distanceToScreen(ref.current), []);
+  const { thumbnail, failed } = useThumbnail(item, visible, priority);
   const [loaded, setLoaded] = useState<string | null>(null);
 
-  const knownRatio = item.width > 0 && item.height > 0 ? item.width / item.height : null;
-  const ratio = Math.min(Math.max(knownRatio ?? (thumbnail ? thumbnail.width / thumbnail.height : 4 / 3), 0.4), 3.2);
+  const ratio = tileRatio(item, thumbnail);
   const basis = ratio * rowHeight;
 
   const activate = (event: MouseEvent | KeyboardEvent) => {
@@ -110,6 +123,8 @@ const Tile = memo(function Tile({ item, favorite, selecting, selected, badges, r
       tabIndex={0}
       aria-label={label}
       aria-pressed={selecting ? selected : undefined}
+      // État de la miniature, lu par le parcours de mesure (src/bench).
+      data-thumb={failed ? 'failed' : thumbnail && loaded === thumbnail.url ? 'ready' : 'pending'}
       onClick={activate}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -207,39 +222,158 @@ function useCompactRows() {
   return compact;
 }
 
-export default function Gallery({ groups, favorites, selection, badges, rowHeight: preferredHeight = 190, onOpen, onToggleSelect }: GalleryProps) {
+/**
+ * Journal de mesures : durée d'un rendu lent de la grille (React), puis jusqu'à l'image suivante
+ * (mise en page et dessin par le navigateur).
+ */
+function useRenderTiming(groups: ItemGroup[]) {
+  // eslint-disable-next-line react-hooks/purity -- chronomètre du rendu, sans effet sur l'affichage
+  const started = performance.now();
+  useLayoutEffect(() => {
+    const committed = performance.now();
+    if (committed - started < 50) return;
+    const tiles = groups.reduce((sum, group) => sum + group.items.length, 0);
+    requestAnimationFrame(() => {
+      perfRecord('gallery:render', { tiles, renderMs: Math.round(committed - started), layoutMs: Math.round(performance.now() - committed) });
+    });
+  });
+}
+
+type RowBlock = Extract<GalleryBlock, { kind: 'row' }>;
+type HeaderBlock = Extract<GalleryBlock, { kind: 'header' }>;
+
+interface RowProps {
+  block: RowBlock;
+  favorites: ReadonlySet<string>;
+  selection: ReadonlySet<string> | null;
+  badges: BadgeSettings;
+  rowHeight: number;
+  onOpen: (item: MediaItem) => void;
+  onToggleSelect: (item: MediaItem, gesture: SelectGesture) => void;
+}
+
+const Row = memo(function Row({ block, favorites, selection, badges, rowHeight, onOpen, onToggleSelect }: RowProps) {
   const selecting = selection !== null;
+  return (
+    <div className="absolute inset-x-0 flex gap-1" style={{ top: block.top, height: block.height }}>
+      {block.items.map((item) => (
+        <Tile
+          key={item.id}
+          item={item}
+          favorite={favorites.has(item.id)}
+          selecting={selecting}
+          selected={selection?.has(item.id) ?? false}
+          badges={badges}
+          rowHeight={rowHeight}
+          onOpen={onOpen}
+          onToggleSelect={onToggleSelect}
+        />
+      ))}
+      {/* Absorbe l'espace libre de la dernière rangée pour que ses vignettes ne soient pas étirées. */}
+      {block.last && <div aria-hidden style={{ flexGrow: 1e9, flexBasis: 0, height: 0 }} />}
+    </div>
+  );
+});
+
+function GroupHeader({ block }: { block: HeaderBlock }) {
+  return (
+    <div className="absolute inset-x-0 flex items-baseline gap-3" style={{ top: block.top, height: block.height }}>
+      <h2 className="font-display text-[22px] leading-tight font-semibold tracking-tight text-ink">{block.label}</h2>
+      <span className="text-sm text-muted">{formatCount(block.count, 'élément')}</span>
+    </div>
+  );
+}
+
+/** Marge mise en page au-dessus et au-dessous de l'écran, pour ne jamais voir une rangée se construire. */
+const OVERSCAN = 1000;
+/** Pas de mise à jour de la zone visible : la grille ne se redessine pas à chaque pixel de défilement. */
+const VIEW_STEP = 250;
+
+/** Premier ancêtre qui fait défiler son contenu (le panneau de la carte), sinon la fenêtre (null). */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === 'auto' || overflowY === 'scroll') return node;
+  }
+  return null;
+}
+
+interface View {
+  width: number;
+  /** Partie visible, en pixels depuis le haut de la galerie, arrondie à VIEW_STEP. */
+  top: number;
+  bottom: number;
+}
+
+/** Largeur de la galerie et partie actuellement visible, suivies au défilement et au redimensionnement. */
+function useGalleryView(ref: RefObject<HTMLDivElement | null>): View {
+  const [view, setView] = useState<View>({ width: 0, top: 0, bottom: 0 });
+
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const scroller = scrollParent(element);
+    const target: HTMLElement | Window = scroller ?? window;
+
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const frame = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const next: View = {
+        width: rect.width,
+        top: Math.floor((frame.top - rect.top) / VIEW_STEP) * VIEW_STEP,
+        bottom: Math.ceil((frame.bottom - rect.top) / VIEW_STEP) * VIEW_STEP,
+      };
+      setView((current) => (current.width === next.width && current.top === next.top && current.bottom === next.bottom ? current : next));
+    };
+
+    // Le premier appel arrive aussitôt l'observation commencée, avant que la grille ne soit dessinée.
+    const resize = new ResizeObserver(measure);
+    resize.observe(element);
+    if (scroller) resize.observe(scroller);
+    target.addEventListener('scroll', measure, { passive: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      resize.disconnect();
+      target.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [ref]);
+
+  return view;
+}
+
+/**
+ * Grille de vignettes en rangées justifiées. Les positions de toutes les rangées sont calculées
+ * d'avance ; seules celles qui sont à l'écran ou proches de lui existent dans la page, ce qui garde
+ * le défilement, le tri et la recherche rapides même avec des dizaines de milliers de photos.
+ */
+export default function Gallery({ groups, favorites, selection, badges, rowHeight: preferredHeight = 190, onOpen, onToggleSelect }: GalleryProps) {
   const compact = useCompactRows();
   const rowHeight = compact ? Math.min(preferredHeight, 124) : preferredHeight;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const view = useGalleryView(rootRef);
+  const layout = useMemo(() => layoutGallery(groups, view.width, rowHeight), [groups, view.width, rowHeight]);
+  const [start, end] = blocksBetween(layout, view.top - OVERSCAN, view.bottom + OVERSCAN);
+  useRenderTiming(groups);
+
   return (
-    <div className="flex flex-col gap-8">
-      {groups.map((group) => (
-        <section key={group.key} className="gallery-group" aria-label={group.label ?? undefined}>
-          {group.label && (
-            <header className="mb-3 flex items-baseline gap-3">
-              <h2 className="font-display text-[22px] leading-tight font-semibold tracking-tight text-ink">{group.label}</h2>
-              <span className="text-sm text-muted">{formatCount(group.items.length, 'élément')}</span>
-            </header>
-          )}
-          <div className="flex flex-wrap gap-1">
-            {group.items.map((item) => (
-              <Tile
-                key={item.id}
-                item={item}
-                favorite={favorites.has(item.id)}
-                selecting={selecting}
-                selected={selection?.has(item.id) ?? false}
-                badges={badges}
-                rowHeight={rowHeight}
-                onOpen={onOpen}
-                onToggleSelect={onToggleSelect}
-              />
-            ))}
-            {/* Absorbe l'espace libre de la dernière rangée pour que ses vignettes ne soient pas étirées. */}
-            <div aria-hidden style={{ flexGrow: 1e9, flexBasis: 0, height: 0 }} />
-          </div>
-        </section>
-      ))}
+    <div ref={rootRef} className="relative" style={{ height: layout.height }}>
+      {layout.blocks.slice(start, end).map((block) =>
+        block.kind === 'header' ? (
+          <GroupHeader key={block.key} block={block} />
+        ) : (
+          <Row
+            key={block.key}
+            block={block}
+            favorites={favorites}
+            selection={selection}
+            badges={badges}
+            rowHeight={rowHeight}
+            onOpen={onOpen}
+            onToggleSelect={onToggleSelect}
+          />
+        ),
+      )}
     </div>
   );
 }
