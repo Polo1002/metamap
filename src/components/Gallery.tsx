@@ -1,13 +1,15 @@
-import { Check, ImageOff, MapPinOff, Play, Star } from 'lucide-react';
+import { Check, CheckCircle2, Circle, ImageOff, MapPinOff, Play, Star } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import type { BadgeSettings, MediaItem } from '../types';
+import { APP_HEADER_HEIGHT, scrollParent, useScrollPosition } from '../hooks/useGalleryScroll';
 import { useInView } from '../hooks/useInView';
 import { formatCount, formatDuration } from '../lib/format';
-import { blocksBetween, layoutGallery, tileRatio, type GalleryBlock } from '../lib/galleryLayout';
+import { blocksBetween, headerAt, headerBlocks, layoutGallery, tileRatio, type GalleryBlock, type GalleryLayout, type HeaderBlock } from '../lib/galleryLayout';
 import { FEW_METADATA_THRESHOLD, hasLocation, qualityOf, type ItemGroup } from '../lib/library';
 import { perfRecord } from '../lib/perf';
 import { getThumbnail, peekThumbnail, type Thumbnail } from '../lib/thumbnails';
 import { cn } from '../lib/utils';
+import GalleryTimeline from './GalleryTimeline';
 
 export interface SelectGesture {
   shiftKey: boolean;
@@ -182,7 +184,12 @@ const Tile = memo(function Tile({ item, favorite, selecting, selected, badges, r
         <Check className="size-3.5" strokeWidth={3} />
       </button>
 
-      <div className="pointer-events-none absolute top-1.5 right-1.5 flex max-w-[70%] flex-wrap justify-end gap-1">
+      <div
+        className={cn(
+          'pointer-events-none absolute top-1.5 right-1.5 flex max-w-[70%] flex-wrap justify-end gap-1 transition-opacity',
+          !badges.always && 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
+        )}
+      >
         <MediaBadges item={item} badges={badges} />
       </div>
 
@@ -208,6 +215,12 @@ interface GalleryProps {
   rowHeight?: number;
   onOpen: (item: MediaItem) => void;
   onToggleSelect: (item: MediaItem, gesture: SelectGesture) => void;
+  /** Sélection (ou désélection) d'un groupe entier, par exemple un mois. Sans elle, pas de bouton sur les titres. */
+  onToggleGroup?: (items: MediaItem[]) => void;
+  /** Frise chronologique à droite, pour sauter d'un mois ou d'une année à l'autre. */
+  timeline?: boolean;
+  /** Pincement du pavé tactile : +1 pour agrandir les vignettes, -1 pour les réduire. */
+  onResize?: (delta: 1 | -1) => void;
 }
 
 function useCompactRows() {
@@ -240,7 +253,6 @@ function useRenderTiming(groups: ItemGroup[]) {
 }
 
 type RowBlock = Extract<GalleryBlock, { kind: 'row' }>;
-type HeaderBlock = Extract<GalleryBlock, { kind: 'header' }>;
 
 interface RowProps {
   block: RowBlock;
@@ -275,28 +287,131 @@ const Row = memo(function Row({ block, favorites, selection, badges, rowHeight, 
   );
 });
 
-function GroupHeader({ block }: { block: HeaderBlock }) {
+interface GroupTitleProps {
+  block: HeaderBlock;
+  selection: ReadonlySet<string> | null;
+  onToggleGroup?: (items: MediaItem[]) => void;
+}
+
+/** « Tout sélectionner » d'un groupe : visible au survol du titre, et toujours pendant une sélection. */
+function GroupSelect({ block, selection, onToggleGroup }: GroupTitleProps) {
+  if (!onToggleGroup) return null;
+  const chosen = selection ? block.items.reduce((count, item) => count + (selection.has(item.id) ? 1 : 0), 0) : 0;
+  const all = chosen > 0 && chosen === block.items.length;
   return (
-    <div className="absolute inset-x-0 flex items-baseline gap-3" style={{ top: block.top, height: block.height }}>
+    <button
+      type="button"
+      onClick={() => onToggleGroup(block.items)}
+      aria-pressed={all}
+      className={cn(
+        'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm text-muted transition-opacity hover:bg-surface-2 hover:text-ink focus-visible:opacity-100',
+        selection ? 'opacity-100' : 'opacity-0 group-hover/title:opacity-100',
+      )}
+    >
+      {all ? <CheckCircle2 className="size-4 text-accent" /> : <Circle className="size-4" />}
+      {all ? 'Tout désélectionner' : chosen > 0 ? `Tout sélectionner (${chosen} sur ${block.items.length})` : 'Tout sélectionner'}
+    </button>
+  );
+}
+
+function GroupTitle({ block, selection, onToggleGroup }: GroupTitleProps) {
+  return (
+    <div className="group/title absolute inset-x-0 flex items-center gap-3" style={{ top: block.top, height: block.height }}>
       <h2 className="font-display text-[22px] leading-tight font-semibold tracking-tight text-ink">{block.label}</h2>
-      <span className="text-sm text-muted">{formatCount(block.count, 'élément')}</span>
+      <span className="text-sm text-muted tabular-nums">{formatCount(block.count, 'élément')}</span>
+      <GroupSelect block={block} selection={selection} onToggleGroup={onToggleGroup} />
     </div>
   );
+}
+
+/**
+ * Titre du mois en cours, gardé en haut pendant le défilement une fois le vrai titre sorti de l'écran,
+ * avec le même bouton « Tout sélectionner ».
+ */
+function StickyTitle({ rootRef, layout, selection, onToggleGroup }: { rootRef: RefObject<HTMLDivElement | null>; layout: GalleryLayout } & Omit<GroupTitleProps, 'block'>) {
+  const headers = useMemo(() => headerBlocks(layout), [layout]);
+  const [state, setState] = useState({ index: -1, offset: APP_HEADER_HEIGHT });
+
+  useScrollPosition(
+    rootRef,
+    (position, frame) => {
+      const current = headerAt(headers, position);
+      // Le titre fixe n'apparaît qu'une fois le vrai titre caché sous l'en-tête.
+      const index = current >= 0 && position > headers[current].top + headers[current].height ? current : -1;
+      setState((previous) => (previous.index === index && previous.offset === frame.offset ? previous : { index, offset: frame.offset }));
+    },
+    headers,
+  );
+
+  const { index, offset } = state;
+  const block = index >= 0 ? headers[index] : null;
+  if (!block) return null;
+  return (
+    <div className="sticky z-20 h-0" style={{ top: offset }}>
+      <div className="group/title -mx-4 flex h-12 items-center gap-3 border-b border-line bg-paper/92 px-4 backdrop-blur-md sm:-mx-6 sm:px-6">
+        <p className="font-display text-lg leading-tight font-semibold tracking-tight text-ink">{block.label}</p>
+        <span className="text-sm text-muted tabular-nums">{formatCount(block.count, 'élément')}</span>
+        <GroupSelect block={block} selection={selection} onToggleGroup={onToggleGroup} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Pincement du pavé tactile pour changer la taille des vignettes : évènements « gesture » de Safari
+ * (et de l'application Mac), molette avec Ctrl ailleurs.
+ */
+function usePinchResize(onResize: ((delta: 1 | -1) => void) | undefined) {
+  const callback = useRef(onResize);
+  useLayoutEffect(() => {
+    callback.current = onResize;
+  });
+  const enabled = onResize !== undefined;
+
+  useEffect(() => {
+    if (!enabled) return;
+    let wheel = 0;
+    let lastStep = 0;
+    let baseScale = 1;
+    const step = (delta: 1 | -1) => {
+      const now = performance.now();
+      if (now - lastStep < 220) return false;
+      lastStep = now;
+      callback.current?.(delta);
+      return true;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      wheel += event.deltaY;
+      if (Math.abs(wheel) > 40 && step(wheel < 0 ? 1 : -1)) wheel = 0;
+    };
+    type GestureEvent = Event & { scale: number };
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      baseScale = 1;
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      const scale = (event as GestureEvent).scale;
+      if (scale / baseScale > 1.3 && step(1)) baseScale = scale;
+      else if (scale / baseScale < 0.77 && step(-1)) baseScale = scale;
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('gesturestart', onGestureStart);
+    window.addEventListener('gesturechange', onGestureChange);
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('gesturestart', onGestureStart);
+      window.removeEventListener('gesturechange', onGestureChange);
+    };
+  }, [enabled]);
 }
 
 /** Marge mise en page au-dessus et au-dessous de l'écran, pour ne jamais voir une rangée se construire. */
 const OVERSCAN = 1000;
 /** Pas de mise à jour de la zone visible : la grille ne se redessine pas à chaque pixel de défilement. */
 const VIEW_STEP = 250;
-
-/** Premier ancêtre qui fait défiler son contenu (le panneau de la carte), sinon la fenêtre (null). */
-function scrollParent(element: HTMLElement): HTMLElement | null {
-  for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
-    const { overflowY } = getComputedStyle(node);
-    if (overflowY === 'auto' || overflowY === 'scroll') return node;
-  }
-  return null;
-}
 
 interface View {
   width: number;
@@ -347,20 +462,35 @@ function useGalleryView(ref: RefObject<HTMLDivElement | null>): View {
  * d'avance ; seules celles qui sont à l'écran ou proches de lui existent dans la page, ce qui garde
  * le défilement, le tri et la recherche rapides même avec des dizaines de milliers de photos.
  */
-export default function Gallery({ groups, favorites, selection, badges, rowHeight: preferredHeight = 190, onOpen, onToggleSelect }: GalleryProps) {
+export default function Gallery({
+  groups,
+  favorites,
+  selection,
+  badges,
+  rowHeight: preferredHeight = 190,
+  onOpen,
+  onToggleSelect,
+  onToggleGroup,
+  timeline = false,
+  onResize,
+}: GalleryProps) {
   const compact = useCompactRows();
-  const rowHeight = compact ? Math.min(preferredHeight, 124) : preferredHeight;
+  // Sur un téléphone, les vignettes gardent la même progression, en plus petit.
+  const rowHeight = compact ? Math.round(preferredHeight * 0.62) : preferredHeight;
   const rootRef = useRef<HTMLDivElement>(null);
   const view = useGalleryView(rootRef);
   const layout = useMemo(() => layoutGallery(groups, view.width, rowHeight), [groups, view.width, rowHeight]);
   const [start, end] = blocksBetween(layout, view.top - OVERSCAN, view.bottom + OVERSCAN);
   useRenderTiming(groups);
+  usePinchResize(onResize);
 
   return (
     <div ref={rootRef} className="relative" style={{ height: layout.height }}>
+      <StickyTitle rootRef={rootRef} layout={layout} selection={selection} onToggleGroup={onToggleGroup} />
+      {timeline && !compact && <GalleryTimeline rootRef={rootRef} layout={layout} />}
       {layout.blocks.slice(start, end).map((block) =>
         block.kind === 'header' ? (
-          <GroupHeader key={block.key} block={block} />
+          <GroupTitle key={block.key} block={block} selection={selection} onToggleGroup={onToggleGroup} />
         ) : (
           <Row
             key={block.key}

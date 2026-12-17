@@ -36,3 +36,6 @@ jobs:
       - name: Analyse (clippy)
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Essais
+        working-directory: src-tauri
+        run: cargo test --locked --lib

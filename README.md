@@ -11,15 +11,16 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 
 ## Fonctionnalités
 
-- **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri). Seules les rangées proches de l'écran existent dans la page : défilement, tri et recherche restent instantanés avec des dizaines de milliers de photos. Les miniatures à l'écran passent en premier, celles qu'on a dépassées sont abandonnées.
+- **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri). Taille des vignettes réglable (curseur, ⌘+ et ⌘−, pincement du pavé tactile). Le mois en cours reste affiché en haut pendant le défilement, chaque mois se sélectionne d'un clic, et une frise chronologique à droite permet de sauter d'une année ou d'un mois à l'autre. Seules les rangées proches de l'écran existent dans la page : défilement, tri et recherche restent instantanés avec des dizaines de milliers de photos. Les miniatures à l'écran passent en premier, celles qu'on a dépassées sont abandonnées.
 - **Import progressif** : les photos d'un nouveau dossier s'affichent au fur et à mesure de la lecture, les plus récentes d'abord.
 - **Formats** : JPEG, PNG, GIF, WebP, AVIF, HEIC/HEIF (photos d'iPhone, converties à la volée si le navigateur ne les lit pas), BMP, TIFF ; vidéos MP4, MOV, M4V, WebM, MKV, AVI, 3GP.
-- **Carte des lieux** : épingles regroupées avec vignettes, liste des photos d'un lieu, nom du lieu (OpenStreetMap Nominatim, désactivable).
-- **Visionneuse** : zoom à la molette ou au pavé tactile sous le curseur, déplacement, mini-carte, navigation au clavier, panneau d'informations (date, appareil, réglages, dimensions, lieu, toutes les métadonnées).
+- **Carte des lieux** : épingles regroupées avec vignettes, liste des lieux par pays puis par ville (filtrable), photos d'un lieu ou de toute la zone affichée (elle suit la carte). Le nom de la ville est trouvé sans connexion parmi 31 700 villes (GeoNames) ; un nom plus précis peut être demandé à OpenStreetMap Nominatim (désactivable).
+- **Visionneuse** : bande de vignettes en bas, diaporama (4 secondes par photo, les vidéos jusqu'au bout), plein écran, zoom à la molette ou au pavé tactile sous le curseur, déplacement, mini-carte, navigation au clavier, panneau d'informations (date, appareil, objectif, réglages, cadence et codec des vidéos, dimensions, lieu, toutes les métadonnées).
 - **Retouche d'une copie** : recadrage (formats prédéfinis), rotation, luminosité, contraste, saturation ; la copie est enregistrée en JPEG avec les métadonnées de l'original (à côté de l'original dans l'application Mac, dans les téléchargements dans la version web). L'original n'est jamais modifié.
 - **Organisation** : favoris, albums, corbeille avec annulation, recherche sans accents sur plusieurs mots (nom, dossier, mois, appareil, réglages, format, dimensions), sélection multiple (Maj+clic pour une plage).
 - **Dossiers** : arborescence avec masquage des sous-dossiers ; rouvrir un dossier ne relit que les fichiers ajoutés ou modifiés.
-- **Pictogrammes de contrôle** : résolution (8K, moins de 4K), lieu manquant, métadonnées pauvres.
+- **Pictogrammes de contrôle** : résolution (8K, moins de 4K), lieu manquant, métadonnées pauvres ; affichés au survol, ou en permanence (Réglages).
+- **Sauvegarde** : favoris, albums, corbeille et réglages s'exportent dans un fichier et s'importent (Réglages > Données) ; l'application Mac garde en plus une copie par jour.
 - Glisser-déposer de dossiers, thème clair, sombre ou automatique, navigation personnalisable, interface utilisable au clavier et sur mobile.
 
 ### Raccourcis clavier
@@ -28,31 +29,34 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 | --- | --- |
 | `/` | Rechercher |
 | `Ctrl`/`Cmd` + `A` | Tout sélectionner |
-| `Échap` | Quitter la sélection, fermer la visionneuse |
+| `Ctrl`/`Cmd` + `+` `-` | Agrandir ou réduire les vignettes |
+| `Échap` | Quitter la sélection, le diaporama, le plein écran, puis la visionneuse |
 | `←` `→` | Élément précédent ou suivant |
 | `I` | Panneau d'informations |
 | `F` | Ajouter ou retirer des favoris |
 | `Suppr` | Mettre à la corbeille |
 | `+` `-` `0` | Zoomer, dézoomer, vue entière |
+| `Espace` | Mettre le diaporama en pause ou le reprendre |
 
 ## Confidentialité
 
 - Les photos et vidéos sont lues localement ; aucune n'est transmise. L'application Mac ne peut lire que les dossiers que vous avez ouverts vous-même.
 - Les **fonds de carte** viennent d'OpenStreetMap (seules les coordonnées des tuiles affichées sont demandées).
-- Le **nom des lieux** est demandé au service Nominatim d'OpenStreetMap avec des coordonnées arrondies (environ 100 m), seulement à l'ouverture d'un lieu. Ce réglage se désactive dans Réglages > Carte.
-- Favoris, albums, corbeille, dossiers masqués et réglages sont enregistrés localement (stockage du navigateur, ou de l'application sur Mac). Les métadonnées déjà lues sont gardées pour accélérer les ouvertures suivantes.
+- Le **nom de la ville** (liste des lieux, panneau d'informations) est trouvé sur l'ordinateur, sans connexion. Un nom plus précis (rue, quartier) est demandé au service Nominatim d'OpenStreetMap avec des coordonnées arrondies (environ 100 m), seulement à l'ouverture d'un lieu ; ce réglage se désactive dans Réglages > Carte.
+- Favoris, albums, corbeille, dossiers masqués et réglages sont enregistrés localement : dans le stockage du navigateur pour la version web, dans un fichier de l'application sur Mac. Les métadonnées déjà lues sont gardées pour accélérer les ouvertures suivantes.
 
 ## Application Mac
 
 L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https://tauri.app) : elle affiche la même interface dans le moteur de Safari, et une petite partie en Rust (`src-tauri/`) lui donne accès au disque. Par rapport à la page web :
 
 - **Dossiers mémorisés** : les dossiers ajoutés sont rouverts à chaque lancement ; seuls les fichiers nouveaux ou modifiés sont relus. Un dossier introuvable (disque débranché) est signalé dans la page Dossiers.
+- **Données dans un fichier, avec sauvegardes** : favoris, albums, corbeille, dossiers et réglages sont enregistrés à chaque changement dans `~/Library/Application Support/com.polo1002.metamap/bibliotheque.json`, sans jamais laisser de fichier à moitié écrit. Avant le premier changement de chaque journée, l'état précédent est copié dans `sauvegardes/` (14 jours gardés) ; Réglages > Données permet de restaurer une copie, d'exporter ou d'importer une sauvegarde. Un fichier abîmé est mis de côté et la dernière copie lisible reprise. Au premier lancement de cette version, les données de l'ancien stockage y sont reprises (sans être effacées).
 - **Vraie Corbeille** : vider la corbeille de MetaMap met les fichiers dans la Corbeille du Mac, d'où on peut les récupérer depuis le Finder.
 - **Retouches enregistrées à côté de l'original**, sans jamais écraser un fichier existant.
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
 - **Photos HEIC affichées directement**, sans conversion.
 - **Afficher dans le Finder** et **Copier dans un dossier** remplacent le téléchargement.
-- Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O) et **Actualiser les dossiers** (⌘R).
+- Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), et **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−).
 - Glisser-déposer de dossiers depuis le Finder ; un dossier peut aussi être passé au lancement : `open -a MetaMap --args ~/Images/Vacances`.
 
 Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus.
@@ -132,7 +136,7 @@ Le parcours (`src/bench/scenario.ts`) n'est chargé que sur demande : `?bench` d
 ```
 src/
 ├── App.tsx                 Composition des vues, sélection, actions
-├── platform/desktop.ts     Fonctions propres à l'application Mac (dossiers, Corbeille, Finder…)
+├── platform/desktop.ts     Fonctions propres à l'application Mac (dossiers, Corbeille, Finder, fichier de la bibliothèque…)
 ├── bench/scenario.ts       Parcours de mesure des performances (chargé sur demande)
 ├── hooks/
 │   ├── useLibrary.ts       Bibliothèque : import en file d'attente, corbeille, favoris, albums
@@ -142,31 +146,47 @@ src/
 ├── lib/
 │   ├── mediaFile.ts        Accès commun aux fichiers (navigateur ou disque du Mac)
 │   ├── metadataCache.ts    Métadonnées déjà lues, gardées d'une session à l'autre (IndexedDB)
-│   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly)
+│   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly, deux analyses à la fois)
 │   ├── metadataParsers.ts  Dates, coordonnées, orientation (fonctions pures, testées)
 │   ├── imageSize.ts        Dimensions lues dans l'en-tête (JPEG, PNG, GIF, WebP, HEIC)
 │   ├── thumbnails.ts       Miniatures : cache limité, file par ordre d'urgence, annulation
 │   ├── taskQueue.ts        File de tâches à priorité, avec annulation (testée)
 │   ├── galleryLayout.ts    Rangées de la galerie calculées d'avance (testées)
+│   ├── fullscreen.ts       Plein écran : fenêtre de l'application ou page du navigateur
 │   ├── library.ts          Filtres, recherche, tri, regroupement, plan d'import (testés)
+│   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
+│   ├── places.ts           Ville la plus proche hors ligne, lieux par pays et ville (testé)
 │   ├── perf.ts             Mesures de durée (import, vignettes, affichage)
 │   └── …
 └── components/
     ├── Gallery.tsx, PlacesView.tsx, FoldersView.tsx, SettingsView.tsx
-    ├── viewer/             Visionneuse, zoom, panneau d'infos, retouche
+    ├── PlacesList.tsx      Liste des lieux par pays et par ville
+    ├── GalleryTimeline.tsx Frise chronologique pour sauter d'un mois à l'autre
+    ├── settings/           Éléments des réglages, sauvegardes
+    ├── viewer/             Visionneuse, bande de vignettes, diaporama, zoom, panneau d'infos, retouche
     └── ui/                 Boutons, fenêtres de dialogue, menus, notifications
 
 src-tauri/                  Application Mac (Rust)
 ├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement
 ├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb:// et gardées sur le disque
+├── src/library.rs          Fichier de la bibliothèque : écriture sûre, copie quotidienne, reprise, export et import (testé)
 ├── src/menu.rs             Barre de menus en français
 ├── src/bench.rs            Journal de mesures (actif seulement avec METAMAP_BENCH)
 ├── tauri.conf.json         Fenêtre, règles de sécurité (CSP), paquet macOS
 └── app-icon.svg            Dessin de l'icône (icônes générées avec `npx tauri icon`)
 ```
 
-Les bibliothèques lourdes (conversion HEIC, analyse vidéo, carte, retouche) sont chargées seulement quand on en a besoin.
+Les bibliothèques lourdes (conversion HEIC, analyse vidéo, carte, retouche) et la liste des villes sont chargées seulement quand on en a besoin.
+
+### Noms de villes
+
+`src/data/villes.tsv` (nom, pays, position, population de 31 700 villes) est tiré du fichier [cities15000](https://download.geonames.org/export/dump/) de [GeoNames](https://www.geonames.org/), sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Les quartiers et arrondissements en sont écartés. Pour le mettre à jour :
+
+```bash
+curl -fLO https://download.geonames.org/export/dump/cities15000.zip && unzip cities15000.zip
+python3 -I scripts/places/build_cities.py cities15000.txt src/data/villes.tsv
+```
 
 ## Historique
 

@@ -48,6 +48,6 @@ until grep -q '"bench:done"' "$output" 2>/dev/null; do
   sleep 5
 done
 elapsed=$(($(date +%s) - started))
-echo "{\"name\":\"bench:memory\",\"appPeakMB\":$peak_app,\"pagePeakMB\":$peak_web,\"elapsedS\":$elapsed}" >> "$output"
-echo "Parcours terminé en ${elapsed} s ; mémoire maximale : application ${peak_app} Mo, page ${peak_web} Mo"
+echo "{\"name\":\"bench:memory\",\"appPeakMB\":$peak_app,\"pagePeakMB\":$peak_web,\"pageEndMB\":$web_mb,\"elapsedS\":$elapsed}" >> "$output"
+echo "Parcours terminé en ${elapsed} s ; mémoire maximale : application ${peak_app} Mo, page ${peak_web} Mo (${web_mb} Mo à la fin)"
 kill "$app_pid"

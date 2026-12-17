@@ -3,6 +3,7 @@ import {
   cameraLabel,
   describeCameraSettings,
   isPlausibleDate,
+  lensLabel,
   isQuarterTurn,
   isQuarterTurnRotation,
   isScreenshotName,
@@ -109,3 +110,18 @@ describe('réglages et appareil', () => {
     expect(isScreenshotName('IMG_0001.HEIC')).toBe(false);
   });
 });
+
+describe('lensLabel', () => {
+  it('retire le modèle et traduit les caméras d’iPhone', () => {
+    expect(lensLabel('iPhone 8 back camera 6.86mm f/1.78', 'iPhone 8')).toBe('Caméra arrière 6,86 mm f/1,78');
+    expect(lensLabel('iPhone 15 Pro back triple camera 6.765mm f/1.78', 'iPhone 15 Pro')).toBe('Triple caméra arrière 6,765 mm f/1,78');
+    expect(lensLabel('iPhone 13 Pro front TrueDepth camera 2.71mm f/2.2', 'iPhone 13 Pro')).toBe('Caméra TrueDepth avant 2,71 mm f/2,2');
+  });
+
+  it('garde les autres objectifs, nombres à la française', () => {
+    expect(lensLabel('FE 24-70mm F2.8 GM', 'ILCE-7M3')).toBe('FE 24-70 mm F2.8 GM');
+    expect(lensLabel('  ', 'X')).toBeUndefined();
+    expect(lensLabel(undefined)).toBeUndefined();
+  });
+});
+

@@ -12,7 +12,8 @@ import App from './App';
 import { DialogProvider } from './components/ui/Dialog';
 import { ToasterProvider } from './components/ui/Toaster';
 import { afterNextPaint, perfRecord } from './lib/perf';
-import { benchOutput, isDesktopApp } from './platform/desktop';
+import { initStorage } from './lib/storage';
+import { benchOutput, isDesktopApp, libraryBackend } from './platform/desktop';
 
 if (isDesktopApp) document.documentElement.classList.add('desktop-app');
 
@@ -41,19 +42,23 @@ function CrashScreen({ error }: { error: unknown }) {
   );
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary FallbackComponent={CrashScreen}>
-      <ToasterProvider>
-        <DialogProvider>
-          <App />
-        </DialogProvider>
-      </ToasterProvider>
-    </ErrorBoundary>
-  </StrictMode>,
-);
+function render() {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary FallbackComponent={CrashScreen}>
+        <ToasterProvider>
+          <DialogProvider>
+            <App />
+          </DialogProvider>
+        </ToasterProvider>
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+  void afterNextPaint().then(() => perfRecord('app:painted'));
+}
 
-void afterNextPaint().then(() => perfRecord('app:painted'));
+// Application Mac : les données de la bibliothèque sont lues dans leur fichier avant le premier affichage.
+void initStorage(isDesktopApp ? libraryBackend : null).finally(render);
 
 // Parcours de mesure (scripts/bench) : chargé seulement s'il est demandé.
 const benchTarget = isDesktopApp

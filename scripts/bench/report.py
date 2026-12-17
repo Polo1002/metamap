@@ -70,6 +70,7 @@ def rows(entries: list[dict]) -> dict[str, str]:
         "Retour à la galerie": seconds(first(entries, "bench:back-to-gallery").get("ms")),
         "Ouverture d'une photo en grand": seconds(first(entries, "bench:viewer").get("ms")),
         "Mémoire maximale": f"{memory.get('appPeakMB')} + {memory.get('pagePeakMB')} Mo" if memory else (f"{summary.get('jsHeapMB')} Mo (JS)" if summary.get("jsHeapMB") else "—"),
+        "Mémoire de la page à la fin du parcours": f"{memory['pageEndMB']} Mo" if memory.get("pageEndMB") is not None else "—",
     }
     return out
 

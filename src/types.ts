@@ -89,6 +89,8 @@ export interface BadgeSettings {
   quality: boolean;
   location: boolean;
   metadata: boolean;
+  /** Pictogrammes toujours visibles ; sinon seulement au survol d'une vignette. */
+  always: boolean;
 }
 
 export interface Settings {
@@ -98,6 +100,8 @@ export interface Settings {
   badges: BadgeSettings;
   sort: SortOption;
   nav: NavItemConfig[];
+  /** Taille des vignettes : indice dans TILE_SIZES (lib/settings). */
+  tileSize: number;
 }
 
 export interface FolderInfo {

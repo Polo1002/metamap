@@ -9,6 +9,8 @@ use tauri::{AppHandle, Emitter, Runtime};
 
 const ADD_FOLDER: &str = "add-folder";
 const REFRESH_FOLDERS: &str = "refresh-folders";
+const TILES_LARGER: &str = "tiles-larger";
+const TILES_SMALLER: &str = "tiles-smaller";
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let about = AboutMetadataBuilder::new()
@@ -69,6 +71,17 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()?;
 
     let view = SubmenuBuilder::new(app, "Présentation")
+        .item(
+            &MenuItemBuilder::with_id(TILES_LARGER, "Agrandir les vignettes")
+                .accelerator("CmdOrCtrl+=")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id(TILES_SMALLER, "Réduire les vignettes")
+                .accelerator("CmdOrCtrl+-")
+                .build(app)?,
+        )
+        .separator()
         .item(&PredefinedMenuItem::fullscreen(
             app,
             Some("Passer en plein écran"),
@@ -93,7 +106,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 pub fn handle<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     let id = event.id().as_ref();
-    if id == ADD_FOLDER || id == REFRESH_FOLDERS {
+    if [ADD_FOLDER, REFRESH_FOLDERS, TILES_LARGER, TILES_SMALLER].contains(&id) {
         let _ = app.emit("menu", id);
     }
 }
