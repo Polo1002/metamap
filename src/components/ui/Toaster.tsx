@@ -7,6 +7,8 @@ export interface ToastInput {
   description?: string;
   tone?: 'info' | 'success' | 'error';
   action?: { label: string; onClick: () => void };
+  /** Reste affichée jusqu'à ce qu'on la ferme (événement important à ne pas manquer). */
+  persistent?: boolean;
 }
 
 interface Toast extends ToastInput {
@@ -35,10 +37,10 @@ function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
   const Icon = ICONS[toast.tone ?? 'info'];
 
   useEffect(() => {
-    if (paused) return;
+    if (paused || toast.persistent) return;
     const timer = setTimeout(() => onDismiss(toast.id), toast.action ? DURATION_MS + 2000 : DURATION_MS);
     return () => clearTimeout(timer);
-  }, [paused, toast.id, toast.action, onDismiss]);
+  }, [paused, toast.id, toast.action, toast.persistent, onDismiss]);
 
   return (
     <div

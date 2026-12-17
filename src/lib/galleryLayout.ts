@@ -20,7 +20,17 @@ const MAX_RATIO = 3.2;
 const DEFAULT_RATIO = 4 / 3;
 
 export type GalleryBlock =
-  | { kind: 'header'; key: string; top: number; height: number; label: string; count: number }
+  | {
+      kind: 'header';
+      key: string;
+      /** Clé du groupe : « 2024-03 » pour un mois. */
+      groupKey: string;
+      top: number;
+      height: number;
+      label: string;
+      count: number;
+      items: MediaItem[];
+    }
   | { kind: 'row'; key: string; top: number; height: number; items: MediaItem[]; last: boolean };
 
 export interface GalleryLayout {
@@ -69,7 +79,16 @@ export function layoutGallery(groups: ItemGroup[], width: number, rowHeight: num
   groups.forEach((group, groupIndex) => {
     if (groupIndex > 0) top += GROUP_GAP;
     if (group.label) {
-      blocks.push({ kind: 'header', key: `${group.key}:titre`, top, height: HEADER_HEIGHT, label: group.label, count: group.items.length });
+      blocks.push({
+        kind: 'header',
+        key: `${group.key}:titre`,
+        groupKey: group.key,
+        top,
+        height: HEADER_HEIGHT,
+        label: group.label,
+        count: group.items.length,
+        items: group.items,
+      });
       top += HEADER_HEIGHT + HEADER_GAP;
     }
     const rows = splitRows(group.items, width, rowHeight);
@@ -92,6 +111,25 @@ function firstBlockBelow(blocks: GalleryBlock[], y: number): number {
     else high = middle;
   }
   return low;
+}
+
+export type HeaderBlock = Extract<GalleryBlock, { kind: 'header' }>;
+
+/** Titres des groupes, dans l'ordre. */
+export function headerBlocks(layout: GalleryLayout): HeaderBlock[] {
+  return layout.blocks.filter((block): block is HeaderBlock => block.kind === 'header');
+}
+
+/** Indice du dernier titre placé au-dessus de `y` (ou -1). */
+export function headerAt(headers: HeaderBlock[], y: number): number {
+  let low = 0;
+  let high = headers.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (headers[middle].top <= y) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
 }
 
 /** Blocs qui croisent la bande [top, bottom] : indices de début (inclus) et de fin (exclue). */

@@ -1,11 +1,13 @@
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { MEDIA_EXTENSIONS } from '../lib/files';
 import { mimeTypeOf, type MediaFile } from '../lib/mediaFile';
 import { basename } from '../lib/paths';
+import type { FileBackend } from '../lib/storage';
 
 /**
  * Fonctions propres à l'application Mac (Tauri). Dans la version web, `isDesktopApp` vaut false et
@@ -117,6 +119,59 @@ export function clearThumbnailCache(): Promise<void> {
   return invoke('clear_thumbnail_cache');
 }
 
+/** Fichier de la bibliothèque (favoris, albums, corbeille, dossiers, réglages), géré par `library.rs`. */
+export const libraryBackend: FileBackend = {
+  load: () => invoke('library_load'),
+  set: (key, json) => invoke('library_set', { key, json }),
+  setMany: (values) => invoke('library_set_many', { values }),
+  onError: (handler) => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listen<string>('library-error', (event) => handler(event.payload)).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+};
+
+export interface LibraryBackup {
+  name: string;
+  /** Date de l'état sauvegardé, en millisecondes. */
+  modified: number;
+  size: number;
+  kind: 'daily' | 'before-restore' | 'before-import';
+}
+
+export interface LibraryInfo {
+  path: string;
+  exists: boolean;
+  backups: LibraryBackup[];
+  lastError: string | null;
+}
+
+export function libraryInfo(): Promise<LibraryInfo> {
+  return invoke<LibraryInfo>('library_info');
+}
+
+/** Remplace les données par une sauvegarde, après avoir copié l'état actuel. */
+export function restoreLibraryBackup(name: string): Promise<void> {
+  return invoke('library_restore', { name });
+}
+
+/** Demande où enregistrer, puis exporte. Renvoie le chemin, ou null si l'on annule. */
+export function exportLibrary(): Promise<string | null> {
+  return invoke<string | null>('library_export');
+}
+
+/** Demande un fichier de sauvegarde, puis remplace les données. Renvoie son nom, ou null si l'on annule. */
+export function importLibrary(): Promise<string | null> {
+  return invoke<string | null>('library_import');
+}
+
 export type DropEvent = { type: 'enter' } | { type: 'leave' } | { type: 'drop'; paths: string[] };
 
 /** Glisser-déposer depuis le Finder : l'application reçoit les chemins complets. */
@@ -139,7 +194,7 @@ export function onFileDrop(handler: (event: DropEvent) => void): () => void {
   };
 }
 
-export type MenuCommand = 'add-folder' | 'refresh-folders';
+export type MenuCommand = 'add-folder' | 'refresh-folders' | 'tiles-larger' | 'tiles-smaller';
 
 /** Commandes de la barre de menus propres à MetaMap (Fichier > Ajouter un dossier…). */
 export function onMenuCommand(handler: (command: MenuCommand) => void): () => void {
@@ -149,6 +204,31 @@ export function onMenuCommand(handler: (command: MenuCommand) => void): () => vo
     if (disposed) stop();
     else unlisten = stop;
   });
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+/** Plein écran de la fenêtre de l'application (visionneuse, diaporama). */
+export function setWindowFullscreen(on: boolean): Promise<void> {
+  return getCurrentWindow().setFullscreen(on);
+}
+
+export function isWindowFullscreen(): Promise<boolean> {
+  return getCurrentWindow().isFullscreen();
+}
+
+/** Prévient à chaque redimensionnement de la fenêtre (entrée ou sortie du plein écran comprises). */
+export function onWindowResized(handler: () => void): () => void {
+  let unlisten: (() => void) | null = null;
+  let disposed = false;
+  void getCurrentWindow()
+    .onResized(() => handler())
+    .then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
   return () => {
     disposed = true;
     unlisten?.();

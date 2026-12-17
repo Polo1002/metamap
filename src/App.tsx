@@ -8,9 +8,9 @@ import { fromDataTransfer, fromFileList } from './lib/files';
 import { formatBytes, formatCount } from './lib/format';
 import { filterByView, groupItems, searchItems, sortItems } from './lib/library';
 import { isExcluded } from './lib/paths';
-import { loadSettings, NAV_LABELS } from './lib/settings';
-import { usePersistentState } from './lib/storage';
-import { downloadFiles } from './lib/utils';
+import { clampTileSize, loadSettings, NAV_LABELS, TILE_SIZES } from './lib/settings';
+import { onStorageError, takeStartupNotices, usePersistentState } from './lib/storage';
+import { cn, downloadFiles, isTyping } from './lib/utils';
 import { copyFilesToFolder, isDesktopApp, onFileDrop, onMenuCommand, pickFolders, revealInFinder } from './platform/desktop';
 import { DropOverlay, EmptyView, Welcome } from './components/EmptyStates';
 import FoldersView from './components/FoldersView';
@@ -18,6 +18,7 @@ import Gallery, { type SelectGesture } from './components/Gallery';
 import SelectionBar from './components/SelectionBar';
 import SettingsView from './components/SettingsView';
 import Sidebar from './components/Sidebar';
+import { TileSizeControl } from './components/TileSizeControl';
 import TopBar, { FolderPicker } from './components/TopBar';
 import { Button } from './components/ui/Button';
 import { useDialogs } from './components/ui/Dialog';
@@ -29,9 +30,6 @@ const PlacesView = lazy(() => import('./components/PlacesView'));
 
 const GALLERY_VIEWS = new Set<CoreViewId>(['all', 'recent', 'favorites', 'screenshots', 'photos', 'videos', 'trash']);
 const MAX_DOWNLOADS = 50;
-
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable);
 
 const EMPTY_MESSAGES: Partial<Record<CoreViewId, { title: string; text: string }>> = {
   all: { title: 'Aucun élément affiché', text: 'Tous les dossiers sont masqués. Réaffichez-les depuis la page Dossiers.' },
@@ -80,6 +78,18 @@ export default function App() {
   const library = useLibrary(notify);
   const [settings, setSettings] = usePersistentState('settings', loadSettings);
   useTheme(settings.theme);
+
+  // Données de la bibliothèque : messages du démarrage (reprise d'une sauvegarde…) et erreurs d'enregistrement.
+  useEffect(() => {
+    for (const notice of takeStartupNotices()) notify(notice);
+    let lastError = { message: '', at: 0 };
+    return onStorageError((message) => {
+      const now = Date.now();
+      if (message === lastError.message && now - lastError.at < 60_000) return;
+      lastError = { message, at: now };
+      notify({ tone: 'error', title: 'Changements non enregistrés', description: message, persistent: true });
+    });
+  }, [notify]);
 
   const [requestedView, setViewState] = useState<ViewId>('all');
   const [query, setQuery] = useState('');
@@ -216,6 +226,26 @@ export default function App() {
   const selectedIds = useMemo(() => (selection ? Array.from(selection) : []), [selection]);
   const clearSelection = useCallback(() => setSelection(null), []);
 
+  /** Coche ou décoche tout un groupe (un mois) ; commence une sélection si besoin. */
+  const toggleGroup = useCallback((groupItems: MediaItem[]) => {
+    setSelection((current) => {
+      const next = new Set(current ?? []);
+      const all = groupItems.every((item) => next.has(item.id));
+      for (const item of groupItems) {
+        if (all) next.delete(item.id);
+        else next.add(item.id);
+      }
+      return next;
+    });
+  }, []);
+
+  // Taille des vignettes : curseur, ⌘+ et ⌘−, pincement du pavé tactile, menu Présentation.
+  const resizeTiles = useCallback(
+    (delta: number) => setSettings((current) => ({ ...current, tileSize: clampTileSize(current.tileSize + delta) })),
+    [setSettings],
+  );
+  const lastKeyResizeRef = useRef(0);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (viewer || isTyping(event.target) || document.querySelector('[role="dialog"]')) return;
@@ -224,11 +254,16 @@ export default function App() {
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a' && isGalleryView && sorted.length > 0) {
         event.preventDefault();
         setSelection(new Set(sorted.map((item) => item.id)));
+      } else if ((event.metaKey || event.ctrlKey) && ['=', '+', '-'].includes(event.key) && isGalleryView && hasLibrary) {
+        // Au lieu du zoom de la page : la taille des vignettes.
+        event.preventDefault();
+        lastKeyResizeRef.current = performance.now();
+        resizeTiles(event.key === '-' ? -1 : 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewer, selection, isGalleryView, sorted]);
+  }, [viewer, selection, isGalleryView, hasLibrary, sorted, resizeTiles]);
 
   // ---------------------------------------------------------------------------
   // Glisser-déposer de dossiers
@@ -253,9 +288,11 @@ export default function App() {
     if (!isDesktopApp) return;
     return onMenuCommand((command) => {
       if (command === 'add-folder') openFolderPicker();
-      else refreshFolders();
+      else if (command === 'refresh-folders') refreshFolders();
+      // Le raccourci clavier a peut-être déjà été traité par la page : pas de double pas.
+      else if (performance.now() - lastKeyResizeRef.current > 300) resizeTiles(command === 'tiles-larger' ? 1 : -1);
     });
-  }, [openFolderPicker, refreshFolders]);
+  }, [openFolderPicker, refreshFolders, resizeTiles]);
 
   // Version web : glisser-déposer du navigateur.
   useEffect(() => {
@@ -459,8 +496,11 @@ export default function App() {
     }
 
     const empty = sorted.length === 0;
+    const byDate = settings.sort === 'date-desc' || settings.sort === 'date-asc';
+    // Frise chronologique : utile dès que la galerie dépasse quelques écrans.
+    const showTimeline = !empty && byDate && groups.length > 2 && sorted.length > 120;
     return (
-      <div className="px-4 pt-1 pb-16 sm:px-6">
+      <div className={cn('px-4 pt-1 pb-16 sm:px-6', showTimeline && 'sm:pr-[76px]')}>
         <div className="mb-6 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
           <p className="text-sm text-muted tabular-nums">
             {deferredQuery
@@ -512,6 +552,11 @@ export default function App() {
               </Menu>
             </div>
           )}
+          {!empty && (
+            <div className={cn(!currentAlbum && !(view === 'trash' && trashed.length > 0) && 'ml-auto')}>
+              <TileSizeControl value={settings.tileSize} onChange={(value) => resizeTiles(value - settings.tileSize)} />
+            </div>
+          )}
         </div>
 
         {empty ? (
@@ -534,8 +579,12 @@ export default function App() {
             favorites={favorites}
             selection={selection}
             badges={settings.badges}
+            rowHeight={TILE_SIZES[settings.tileSize]}
             onOpen={openFromGallery}
             onToggleSelect={toggleSelect}
+            onToggleGroup={toggleGroup}
+            timeline={showTimeline}
+            onResize={resizeTiles}
           />
         )}
       </div>

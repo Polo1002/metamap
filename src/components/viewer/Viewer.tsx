@@ -1,12 +1,35 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, Download, FolderSearch, ImageOff, Info, Loader2, RotateCcw, Share2, SlidersHorizontal, Star, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FolderSearch,
+  ImageOff,
+  Info,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+  Share2,
+  SlidersHorizontal,
+  Star,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { BadgeSettings, MapStyle, MediaItem } from '../../types';
 import { useDisplayUrl } from '../../hooks/useDisplayUrl';
-import { downloadBlob, cn } from '../../lib/utils';
+import { isFullscreen, onFullscreenChange, setFullscreen } from '../../lib/fullscreen';
+import { downloadBlob, cn, isTyping } from '../../lib/utils';
 import { isDesktopApp, revealInFinder, type WrittenFile } from '../../platform/desktop';
 import { MediaBadges } from '../Gallery';
 import { Button, IconButton } from '../ui/Button';
 import { useToast } from '../ui/Toaster';
+import { Filmstrip } from './Filmstrip';
 import InfoPanel from './InfoPanel';
 import { ZoomableImage, type ZoomHandle } from './ZoomableImage';
 
@@ -29,8 +52,6 @@ interface ViewerProps {
   onCopySaved?: (written: WrittenFile, original: MediaItem) => void;
 }
 
-const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable);
-
 export default function Viewer(props: ViewerProps) {
   const { items, index, onIndexChange, onClose } = props;
   const item = items[index] ?? null;
@@ -41,6 +62,12 @@ export default function Viewer(props: ViewerProps) {
   const [editing, setEditing] = useState(false);
   const [scale, setScale] = useState(1);
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const [fullscreen, setFullscreenState] = useState(false);
+  /** Plein écran demandé par la visionneuse (et non déjà là) : on en sort en la quittant. */
+  const ownFullscreen = useRef(false);
+  const [slideshow, setSlideshow] = useState<{ paused: boolean } | null>(null);
+  /** Diaporama : commandes affichées après un mouvement de souris, cachées ensuite. */
+  const [controlsVisible, setControlsVisible] = useState(true);
 
   const hasPrev = index > 0;
   const hasNext = index < items.length - 1;
@@ -57,6 +84,50 @@ export default function Viewer(props: ViewerProps) {
     else props.onTrash(item);
   }, [item, props]);
 
+  // Plein écran : état suivi, même quand on en sort par le menu ou par Échap.
+  useEffect(() => {
+    let active = true;
+    void isFullscreen().then((on) => active && setFullscreenState(on));
+    const stop = onFullscreenChange((on) => {
+      setFullscreenState(on);
+      if (!on) ownFullscreen.current = false;
+    });
+    return () => {
+      active = false;
+      stop();
+      if (ownFullscreen.current) void setFullscreen(false);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const next = !fullscreen;
+    ownFullscreen.current = next;
+    setFullscreen(next).catch(() => notify({ tone: 'error', title: 'Le plein écran n’est pas disponible' }));
+  }, [fullscreen, notify]);
+
+  const startSlideshow = useCallback(() => {
+    setSlideshow({ paused: false });
+    setControlsVisible(true);
+    if (!fullscreen) {
+      ownFullscreen.current = true;
+      void setFullscreen(true).catch(() => undefined);
+    }
+  }, [fullscreen]);
+
+  const stopSlideshow = useCallback(() => {
+    setSlideshow(null);
+    if (ownFullscreen.current) {
+      ownFullscreen.current = false;
+      void setFullscreen(false).catch(() => undefined);
+    }
+  }, []);
+
+  /** Diaporama : élément suivant, ou fin du diaporama après le dernier. */
+  const advance = useCallback(() => {
+    if (hasNext) onIndexChange(index + 1);
+    else stopSlideshow();
+  }, [hasNext, index, onIndexChange, stopSlideshow]);
+
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -71,7 +142,14 @@ export default function Viewer(props: ViewerProps) {
       if (isTyping(event.target) || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       switch (event.key) {
         case 'Escape':
-          onClose();
+          if (slideshow) stopSlideshow();
+          else if (fullscreen && ownFullscreen.current) toggleFullscreen();
+          else onClose();
+          break;
+        case ' ':
+          if (!slideshow) return;
+          setSlideshow((current) => (current ? { paused: !current.paused } : current));
+          setControlsVisible(true);
           break;
         case 'ArrowLeft':
           goPrev();
@@ -108,7 +186,39 @@ export default function Viewer(props: ViewerProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editing, goNext, goPrev, item, onClose, props, trashOrRestore]);
+  }, [editing, goNext, goPrev, item, onClose, props, trashOrRestore, slideshow, stopSlideshow, fullscreen, toggleFullscreen]);
+
+  const status = display.status === 'ready' && display.url === brokenUrl ? 'error' : display.status;
+  const imageReady = item?.kind === 'image' && status === 'ready';
+
+  // Diaporama : une photo reste 4 secondes ; une vidéo passe à la suite quand elle est finie.
+  useEffect(() => {
+    if (!slideshow || slideshow.paused || !imageReady) return;
+    const timer = setTimeout(advance, 4000);
+    return () => clearTimeout(timer);
+  }, [slideshow, imageReady, advance]);
+
+  // Diaporama : un fichier illisible ne bloque pas la suite.
+  useEffect(() => {
+    if (!slideshow || slideshow.paused || status !== 'error') return;
+    const timer = setTimeout(advance, 1500);
+    return () => clearTimeout(timer);
+  }, [slideshow, status, advance]);
+
+  // Diaporama : la photo suivante est chargée à l'avance (application Mac : lecture directe du fichier).
+  const nextUrl = slideshow && hasNext && items[index + 1].kind === 'image' ? items[index + 1].file.directUrl : null;
+  useEffect(() => {
+    if (!nextUrl) return;
+    const image = new Image();
+    image.src = nextUrl;
+  }, [nextUrl]);
+
+  // Diaporama : commandes et pointeur cachés après 2,5 secondes sans mouvement.
+  useEffect(() => {
+    if (!slideshow || slideshow.paused || !controlsVisible) return;
+    const timer = setTimeout(() => setControlsVisible(false), 2500);
+    return () => clearTimeout(timer);
+  }, [slideshow, controlsVisible]);
 
   if (!item) return null;
 
@@ -121,18 +231,22 @@ export default function Viewer(props: ViewerProps) {
     }
   };
 
-  const status = display.status === 'ready' && display.url === brokenUrl ? 'error' : display.status;
-
   const reveal = () => {
     if (item.file.path) revealInFinder(item.file.path).catch(() => notify({ tone: 'error', title: 'Le fichier est introuvable dans le Finder' }));
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex animate-fade-in bg-[#0d100f] text-white" role="dialog" aria-modal="true" aria-label={`Aperçu de ${item.name}`}>
+    <div
+      className={cn('fixed inset-0 z-[100] flex animate-fade-in bg-[#0d100f] text-white', slideshow && !controlsVisible && 'cursor-none')}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Aperçu de ${item.name}`}
+      onPointerMove={slideshow ? () => setControlsVisible(true) : undefined}
+    >
       <div className="relative min-w-0 flex-1">
         {/* Média */}
-        <div className="absolute inset-0 pt-16 pb-4">
-          <div className="relative size-full">
+        <div className={cn('absolute inset-0', slideshow ? 'p-0' : cn('pt-16 pb-4', items.length > 1 && '[@media(min-height:560px)]:pb-[84px]'))}>
+          <div key={slideshow ? item.id : undefined} className={cn('relative size-full', slideshow && 'animate-[fade-in_700ms_ease-out]')}>
             {status === 'loading' && (
               <div className="absolute inset-0 flex items-center justify-center text-white/60">
                 <Loader2 className="size-7 animate-spin" aria-label="Chargement" />
@@ -163,6 +277,7 @@ export default function Viewer(props: ViewerProps) {
                   controls
                   autoPlay
                   playsInline
+                  onEnded={slideshow && !slideshow.paused ? advance : undefined}
                   onError={() => setBrokenUrl(display.url)}
                   className="absolute inset-0 size-full object-contain outline-none"
                 />
@@ -173,7 +288,14 @@ export default function Viewer(props: ViewerProps) {
         </div>
 
         {/* Barre d'outils */}
-        <div data-tauri-drag-region className="absolute inset-x-0 top-0 flex h-16 items-center gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 desktop:pl-[84px]">
+        <div
+          data-tauri-drag-region
+          className={cn(
+            'absolute inset-x-0 top-0 flex h-16 items-center gap-2 bg-gradient-to-b from-black/70 to-transparent px-3',
+            !fullscreen && 'desktop:pl-[84px]',
+            slideshow && 'hidden',
+          )}
+        >
           <IconButton tone="onDark" label="Fermer (Échap)" onClick={onClose}>
             <ArrowLeft />
           </IconButton>
@@ -198,6 +320,14 @@ export default function Viewer(props: ViewerProps) {
               </IconButton>
             </>
           )}
+          {items.length > 1 && (
+            <IconButton tone="onDark" label="Diaporama" onClick={startSlideshow}>
+              <Play />
+            </IconButton>
+          )}
+          <IconButton tone="onDark" label={fullscreen ? 'Quitter le plein écran' : 'Plein écran'} onClick={toggleFullscreen}>
+            {fullscreen ? <Minimize2 /> : <Maximize2 />}
+          </IconButton>
           {isDesktopApp ? (
             <IconButton tone="onDark" label="Afficher dans le Finder" onClick={reveal}>
               <FolderSearch />
@@ -229,7 +359,7 @@ export default function Viewer(props: ViewerProps) {
           )}
         </div>
 
-        {hasPrev && (
+        {hasPrev && !slideshow && (
           <button
             type="button"
             aria-label="Précédent (←)"
@@ -239,7 +369,7 @@ export default function Viewer(props: ViewerProps) {
             <ChevronLeft className="size-6" />
           </button>
         )}
-        {hasNext && (
+        {hasNext && !slideshow && (
           <button
             type="button"
             aria-label="Suivant (→)"
@@ -249,9 +379,38 @@ export default function Viewer(props: ViewerProps) {
             <ChevronRight className="size-6" />
           </button>
         )}
+
+        {items.length > 1 && !slideshow && (
+          <div className="absolute inset-x-0 bottom-0 hidden h-[84px] bg-gradient-to-t from-black/60 to-transparent px-3 [@media(min-height:560px)]:block">
+            <Filmstrip items={items} index={index} onSelect={onIndexChange} />
+          </div>
+        )}
+
+        {slideshow && (
+          <div
+            className={cn(
+              'absolute bottom-8 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/60 p-1.5 pl-4 backdrop-blur-md transition-opacity duration-300',
+              controlsVisible || slideshow.paused ? 'opacity-100' : 'pointer-events-none opacity-0',
+            )}
+          >
+            <span className="mr-2 text-sm text-white/75 tabular-nums">
+              {index + 1} sur {items.length}
+            </span>
+            <IconButton
+              tone="onDark"
+              label={slideshow.paused ? 'Reprendre (Espace)' : 'Pause (Espace)'}
+              onClick={() => setSlideshow((current) => (current ? { paused: !current.paused } : current))}
+            >
+              {slideshow.paused ? <Play /> : <Pause />}
+            </IconButton>
+            <IconButton tone="onDark" label="Quitter le diaporama (Échap)" onClick={stopSlideshow}>
+              <X />
+            </IconButton>
+          </div>
+        )}
       </div>
 
-      {showInfo && (
+      {showInfo && !slideshow && (
         <div className="absolute inset-y-0 right-0 z-10 animate-slide-in-right shadow-2xl xl:relative xl:animate-none xl:shadow-none">
           <InfoPanel item={item} mapStyle={props.mapStyle} placeNames={props.placeNames} onClose={() => setShowInfo(false)} />
         </div>

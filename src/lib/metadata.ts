@@ -15,7 +15,7 @@ import {
   parseVideoDate,
 } from './metadataParsers';
 import { basename, dirname, rootOf } from './paths';
-import { createLimiter, withTimeout } from './utils';
+import { withTimeout } from './utils';
 
 type Track = Record<string, unknown>;
 type Dictionary = Record<string, unknown>;
@@ -25,32 +25,77 @@ const VIDEO_TIMEOUT_MS = 20_000;
 const VIDEO_PROBE_TIMEOUT_MS = 8_000;
 
 // ---------------------------------------------------------------------------
-// MediaInfo (vidéos) : chargé à la demande, une seule analyse à la fois.
+// MediaInfo (vidéos) : chargé à la demande. Une instance n'analyse qu'un fichier à la fois ; avec
+// plusieurs instances, les lectures du fichier suivant se font pendant l'analyse du précédent, et
+// les vidéos ne fixent plus à elles seules la durée de l'import.
 // ---------------------------------------------------------------------------
 
-let mediaInfoPromise: Promise<MediaInfo<'object'>> | null = null;
-const runVideoAnalysis = createLimiter(1);
+const VIDEO_ANALYSES = 2;
+/** Instances fermées après ce délai sans vidéo : leur mémoire est rendue une fois l'import terminé. */
+const IDLE_CLOSE_MS = 30_000;
 
-async function getMediaInfo(): Promise<MediaInfo<'object'>> {
-  if (!mediaInfoPromise) {
-    mediaInfoPromise = (async () => {
-      const [{ default: mediaInfoFactory }, { default: wasmUrl }] = await Promise.all([
-        import('mediainfo.js'),
-        import('mediainfo.js/MediaInfoModule.wasm?url'),
-      ]);
-      return mediaInfoFactory({ format: 'object', locateFile: () => wasmUrl });
-    })();
-    mediaInfoPromise.catch(() => {
-      mediaInfoPromise = null;
+type MediaInfoFactory = (typeof import('mediainfo.js'))['default'];
+let factoryPromise: Promise<{ factory: MediaInfoFactory; wasmUrl: string }> | null = null;
+
+function loadFactory() {
+  if (!factoryPromise) {
+    factoryPromise = Promise.all([import('mediainfo.js'), import('mediainfo.js/MediaInfoModule.wasm?url')]).then(
+      ([{ default: factory }, { default: wasmUrl }]) => ({ factory, wasmUrl }),
+    );
+    factoryPromise.catch(() => {
+      factoryPromise = null;
     });
   }
-  return mediaInfoPromise;
+  return factoryPromise;
 }
 
-/** Après une erreur ou un délai dépassé, l'instance peut être bloquée : on en recrée une. */
-async function resetMediaInfo() {
-  const current = mediaInfoPromise;
-  mediaInfoPromise = null;
+/** Une place d'analyse ; son instance MediaInfo n'est créée qu'à sa première vidéo. */
+interface AnalysisSlot {
+  instance: Promise<MediaInfo<'object'>> | null;
+}
+
+// Pile : les places déjà servies (instance prête) repartent en premier.
+const freeSlots: AnalysisSlot[] = Array.from({ length: VIDEO_ANALYSES }, () => ({ instance: null }));
+const waitingForSlot: Array<(slot: AnalysisSlot) => void> = [];
+
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+function acquireSlot(): Promise<AnalysisSlot> {
+  clearTimeout(idleTimer);
+  const slot = freeSlots.pop();
+  return slot ? Promise.resolve(slot) : new Promise((resolve) => waitingForSlot.push(resolve));
+}
+
+function releaseSlot(slot: AnalysisSlot) {
+  const next = waitingForSlot.shift();
+  if (next) {
+    next(slot);
+    return;
+  }
+  freeSlots.push(slot);
+  if (freeSlots.length === VIDEO_ANALYSES) {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (freeSlots.length === VIDEO_ANALYSES) for (const idle of freeSlots) void resetSlot(idle);
+    }, IDLE_CLOSE_MS);
+  }
+}
+
+function instanceOf(slot: AnalysisSlot): Promise<MediaInfo<'object'>> {
+  if (!slot.instance) {
+    const created = loadFactory().then(({ factory, wasmUrl }) => factory({ format: 'object', locateFile: () => wasmUrl }));
+    slot.instance = created;
+    created.catch(() => {
+      if (slot.instance === created) slot.instance = null;
+    });
+  }
+  return slot.instance;
+}
+
+/** Après une erreur ou un délai dépassé, l'instance peut être bloquée : la place en recréera une. */
+async function resetSlot(slot: AnalysisSlot) {
+  const current = slot.instance;
+  slot.instance = null;
   try {
     (await current)?.close();
   } catch {
@@ -59,17 +104,18 @@ async function resetMediaInfo() {
 }
 
 async function analyzeVideo(file: MediaFile): Promise<Track[]> {
-  return runVideoAnalysis(async () => {
-    try {
-      const mediaInfo = await getMediaInfo();
-      const readChunk = (size: number, offset: number) => file.read(offset, Math.min(offset + size, file.size));
-      const result = await withTimeout(mediaInfo.analyzeData(file.size, readChunk), VIDEO_TIMEOUT_MS, 'Analyse vidéo');
-      return (result?.media?.track ?? []) as unknown as Track[];
-    } catch (error) {
-      await resetMediaInfo();
-      throw error;
-    }
-  });
+  const slot = await acquireSlot();
+  try {
+    const mediaInfo = await instanceOf(slot);
+    const readChunk = (size: number, offset: number) => file.read(offset, Math.min(offset + size, file.size));
+    const result = await withTimeout(mediaInfo.analyzeData(file.size, readChunk), VIDEO_TIMEOUT_MS, 'Analyse vidéo');
+    return (result?.media?.track ?? []) as unknown as Track[];
+  } catch (error) {
+    await resetSlot(slot);
+    throw error;
+  } finally {
+    releaseSlot(slot);
+  }
 }
 
 function flattenTrack(track: Track): Dictionary {

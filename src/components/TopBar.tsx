@@ -3,6 +3,7 @@ import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import type { ImportStatus, SortOption } from '../types';
 import { formatNumber } from '../lib/format';
 import { SORT_LABELS } from '../lib/settings';
+import { isTyping } from '../lib/utils';
 import { Button, IconButton } from './ui/Button';
 
 interface FolderPickerProps {
@@ -75,8 +76,7 @@ export default function TopBar(props: TopBarProps) {
   // « / » place le curseur dans la recherche, comme sur la plupart des applications.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      if (event.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(target.tagName) && !target.isContentEditable) {
+      if (event.key === '/' && !isTyping(event.target)) {
         event.preventDefault();
         searchRef.current?.focus();
       }
