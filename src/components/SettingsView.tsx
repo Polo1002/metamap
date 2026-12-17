@@ -9,6 +9,8 @@ import { cn } from '../lib/utils';
 import { NAV_ICONS } from './Sidebar';
 import { Button, IconButton } from './ui/Button';
 import { Switch } from './ui/Switch';
+import { BackupSettings } from './settings/BackupSettings';
+import { Section, selectClass, SettingRow } from './settings/parts';
 
 interface SettingsViewProps {
   settings: Settings;
@@ -19,37 +21,11 @@ interface SettingsViewProps {
   onClearLibrary: () => void;
 }
 
-function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return (
-    <section className="grid gap-4 border-t border-line py-8 first:border-t-0 first:pt-2 md:grid-cols-[220px_minmax(0,1fr)] md:gap-10">
-      <div>
-        <h2 className="font-display text-lg font-semibold tracking-tight">{title}</h2>
-        {description && <p className="mt-1 text-sm leading-relaxed text-muted">{description}</p>}
-      </div>
-      <div className="flex min-w-0 flex-col gap-1">{children}</div>
-    </section>
-  );
-}
-
-function SettingRow({ label, hint, control }: { label: string; hint?: string; control: ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-6 py-2.5">
-      <div className="min-w-0">
-        <p className="text-ink">{label}</p>
-        {hint && <p className="text-sm leading-snug text-muted">{hint}</p>}
-      </div>
-      <div className="shrink-0">{control}</div>
-    </div>
-  );
-}
-
 const THEMES: Array<{ value: ThemeMode; label: string; icon: ReactNode }> = [
   { value: 'auto', label: 'Système', icon: <Monitor className="size-4" /> },
   { value: 'light', label: 'Clair', icon: <Sun className="size-4" /> },
   { value: 'dark', label: 'Sombre', icon: <Moon className="size-4" /> },
 ];
-
-const selectClass = 'h-9 rounded-lg border border-line bg-surface px-3 text-[15px] text-ink focus:border-accent focus:outline-none';
 
 /** Application Mac : place occupée par les vignettes gardées sur le disque. */
 function ThumbnailCacheRow() {
@@ -131,6 +107,11 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
       </Section>
 
       <Section title="Vignettes" description="Pictogrammes affichés sur les photos pour repérer d’un coup d’œil les fichiers incomplets.">
+        <SettingRow
+          label="Toujours visibles"
+          hint="Sinon, les pictogrammes n’apparaissent qu’au survol d’une vignette."
+          control={<Switch label="Toujours afficher les pictogrammes" checked={settings.badges.always} onChange={(value) => setBadge('always', value)} />}
+        />
         <SettingRow
           label="Résolution"
           hint="« 8K » pour les très grandes images, « 4K » barré sous 3 500 px."
@@ -218,10 +199,11 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
         title="Données"
         description={
           isDesktopApp
-            ? 'Favoris, albums, corbeille et réglages sont enregistrés sur ce Mac.'
+            ? 'Favoris, albums, corbeille, dossiers et réglages sont enregistrés dans un fichier sur ce Mac, à chaque changement.'
             : 'Favoris, albums, corbeille et réglages sont enregistrés dans ce navigateur, sur cet ordinateur.'
         }
       >
+        <BackupSettings />
         {(!isDesktopApp || hiddenCount > 0) && (
           <SettingRow
             label="Éléments supprimés de la corbeille"

@@ -108,6 +108,41 @@ export function cameraLabel(make?: string, model?: string): string | undefined {
   return model ?? make;
 }
 
+/** Désignations des caméras d'iPhone et d'iPad, de la plus précise à la plus générale. */
+const LENS_NAMES: Array<[RegExp, string]> = [
+  [/\bback triple camera\b/i, 'Triple caméra arrière'],
+  [/\bback dual wide camera\b/i, 'Double caméra grand-angle arrière'],
+  [/\bback dual camera\b/i, 'Double caméra arrière'],
+  [/\bback ultra wide camera\b/i, 'Caméra ultra grand-angle arrière'],
+  [/\bback telephoto camera\b/i, 'Téléobjectif arrière'],
+  [/\bback wide camera\b/i, 'Caméra grand-angle arrière'],
+  [/\bback camera\b/i, 'Caméra arrière'],
+  [/\bfront truedepth camera\b/i, 'Caméra TrueDepth avant'],
+  [/\bfront camera\b/i, 'Caméra avant'],
+];
+
+/**
+ * Objectif lisible : « iPhone 8 back camera 6.86mm f/1.78 » devient « Caméra arrière 6,86 mm f/1,78 »
+ * (le modèle, déjà affiché, est retiré ; nombres à la française).
+ */
+export function lensLabel(lens: string | undefined, model?: string): string | undefined {
+  let text = lens?.trim();
+  if (!text) return undefined;
+  if (model && text.toLowerCase().startsWith(model.toLowerCase())) text = text.slice(model.length).trim();
+  for (const [pattern, name] of LENS_NAMES) {
+    if (pattern.test(text)) {
+      text = text.replace(pattern, name);
+      break;
+    }
+  }
+  text = text
+    .replace(/(\d+(?:\.\d+)?)\s*mm\b/gi, (_, value: string) => `${value.replace('.', ',')} mm`)
+    .replace(/\bf\/(\d+(?:\.\d+)?)/gi, (_, value: string) => `f/${value.replace('.', ',')}`)
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text || undefined;
+}
+
 const SCREENSHOT_PATTERN =
   /screenshot|screen[ _-]?shot|screen[ _-]?recording|capture d[’'\s]?[ée]cran|capture[ _-]|enregistrement d[’'\s]?[ée]cran|enregistrement de l[’'\s]?[ée]cran|videocapture|bildschirmfoto/i;
 

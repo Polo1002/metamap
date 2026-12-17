@@ -1,9 +1,11 @@
 //! Application Mac de MetaMap : la même interface que la version web, avec en plus l'accès direct
 //! aux dossiers du Mac (mémorisés d'une session à l'autre), la Corbeille, l'enregistrement des
-//! retouches à côté de l'original et des vignettes fabriquées par macOS.
+//! retouches à côté de l'original, des vignettes fabriquées par macOS et les données de la
+//! bibliothèque dans un fichier, avec des sauvegardes.
 
 mod bench;
 mod files;
+mod library;
 mod menu;
 mod thumbnails;
 
@@ -13,10 +15,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(files::AllowedRoots::default())
+        .manage(library::Library::default())
         .register_asynchronous_uri_scheme_protocol("thumb", thumbnails::handle)
         .menu(menu::build)
         .on_menu_event(menu::handle)
         .setup(|app| {
+            library::start(app.handle());
             let handle = app.handle().clone();
             std::thread::spawn(move || thumbnails::prune_cache(&handle));
             Ok(())
@@ -30,9 +34,22 @@ pub fn run() {
             files::save_next_to,
             files::copy_files,
             files::launch_paths,
+            library::library_load,
+            library::library_set,
+            library::library_set_many,
+            library::library_info,
+            library::library_restore,
+            library::library_export,
+            library::library_import,
             thumbnails::thumbnail_cache_size,
             thumbnails::clear_thumbnail_cache,
         ])
-        .run(tauri::generate_context!())
-        .expect("MetaMap n’a pas pu démarrer");
+        .build(tauri::generate_context!())
+        .expect("MetaMap n’a pas pu démarrer")
+        .run(|app, event| {
+            // Fermeture : les derniers changements de la bibliothèque sont écrits avant de quitter.
+            if let tauri::RunEvent::Exit = event {
+                library::flush(app);
+            }
+        });
 }
