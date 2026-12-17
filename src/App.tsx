@@ -167,6 +167,8 @@ export default function App() {
     },
     [view],
   );
+  // Stable d'un rendu à l'autre : les vignettes affichées ne se redessinent pas à chaque progression d'import.
+  const openFromGallery = useCallback((item: MediaItem) => openViewer(sorted, item), [openViewer, sorted]);
 
   const viewerItems = useMemo(
     () => (viewer ? viewer.ids.map((id) => itemsById.get(id)).filter((item): item is MediaItem => item !== undefined && !hidden.has(item.id)) : []),
@@ -449,7 +451,7 @@ export default function App() {
         <EmptyView icon={<Loader2 className="animate-spin" />} title={`Lecture de « ${library.importStatus.folder} »`}>
           {library.importStatus.total === 0
             ? 'Recherche des photos et des vidéos du dossier…'
-            : `${library.importStatus.current.toLocaleString('fr-FR')} sur ${library.importStatus.total.toLocaleString('fr-FR')} fichiers. Les photos s’afficheront dès la fin de la lecture.`}
+            : `${library.importStatus.current.toLocaleString('fr-FR')} sur ${library.importStatus.total.toLocaleString('fr-FR')} fichiers. Les photos s’affichent au fur et à mesure de la lecture.`}
         </EmptyView>
       ) : (
         <Welcome onAddFolder={openFolderPicker} />
@@ -532,7 +534,7 @@ export default function App() {
             favorites={favorites}
             selection={selection}
             badges={settings.badges}
-            onOpen={(item) => openViewer(sorted, item)}
+            onOpen={openFromGallery}
             onToggleSelect={toggleSelect}
           />
         )}

@@ -116,12 +116,6 @@
   }
 }
 
-/* Les groupes du mois hors écran ne sont pas mis en page : défilement fluide même avec des milliers de photos. */
-.gallery-group {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 640px;
-}
-
 .scrollbar-thin {
   scrollbar-width: thin;
   scrollbar-color: var(--color-line-strong) transparent;

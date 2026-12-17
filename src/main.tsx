@@ -11,7 +11,8 @@ import { ErrorBoundary } from 'react-error-boundary';
 import App from './App';
 import { DialogProvider } from './components/ui/Dialog';
 import { ToasterProvider } from './components/ui/Toaster';
-import { isDesktopApp } from './platform/desktop';
+import { afterNextPaint, perfRecord } from './lib/perf';
+import { benchOutput, isDesktopApp } from './platform/desktop';
 
 if (isDesktopApp) document.documentElement.classList.add('desktop-app');
 
@@ -51,3 +52,13 @@ createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </StrictMode>,
 );
+
+void afterNextPaint().then(() => perfRecord('app:painted'));
+
+// Parcours de mesure (scripts/bench) : chargé seulement s'il est demandé.
+const benchTarget = isDesktopApp
+  ? benchOutput().catch(() => null)
+  : Promise.resolve(new URLSearchParams(window.location.search).has('bench') ? 'console' : null);
+void benchTarget.then((target) => {
+  if (target) void import('./bench/scenario').then(({ runBenchmark }) => runBenchmark(target));
+});

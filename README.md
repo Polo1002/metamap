@@ -11,7 +11,8 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 
 ## Fonctionnalités
 
-- **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri), avec chargement progressif des miniatures.
+- **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri). Seules les rangées proches de l'écran existent dans la page : défilement, tri et recherche restent instantanés avec des dizaines de milliers de photos. Les miniatures à l'écran passent en premier, celles qu'on a dépassées sont abandonnées.
+- **Import progressif** : les photos d'un nouveau dossier s'affichent au fur et à mesure de la lecture, les plus récentes d'abord.
 - **Formats** : JPEG, PNG, GIF, WebP, AVIF, HEIC/HEIF (photos d'iPhone, converties à la volée si le navigateur ne les lit pas), BMP, TIFF ; vidéos MP4, MOV, M4V, WebM, MKV, AVI, 3GP.
 - **Carte des lieux** : épingles regroupées avec vignettes, liste des photos d'un lieu, nom du lieu (OpenStreetMap Nominatim, désactivable).
 - **Visionneuse** : zoom à la molette ou au pavé tactile sous le curseur, déplacement, mini-carte, navigation au clavier, panneau d'informations (date, appareil, réglages, dimensions, lieu, toutes les métadonnées).
@@ -100,12 +101,39 @@ L'application s'ouvre sur <http://localhost:3000>.
 
 Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Cloudflare Pages, Netlify, GitHub Pages…) ou ouvert avec `npm run preview`.
 
+### Mesurer les performances
+
+`scripts/bench/` chronomètre MetaMap sur une bibliothèque d'essai réaliste : import, premier écran de vignettes, défilement, sauts, tri, recherche, carte et ouverture d'une photo.
+
+```bash
+# 10 000 photos et vidéos (HEIC et JPEG d'iPhone, photos d'appareil, vidéos 1080p et 4K, captures)
+python3 scripts/bench/generate_library.py /tmp/Photos-essai --count 10000
+
+# Version web, dans Chromium ou WebKit (le moteur de Safari), sans fenêtre
+npm run build && npx vite preview --port 4173 &
+node scripts/bench/run-web.mjs /tmp/Photos-essai chromium web-chromium.jsonl
+
+# Application Mac : premier import, puis réouverture (la fenêtre doit rester visible).
+# « MetaMap Mesures » a son propre identifiant : ses données restent séparées de celles de MetaMap.
+npm run bench:app:build
+scripts/bench/run-app.sh app-import.jsonl /tmp/Photos-essai
+scripts/bench/run-app.sh app-reouverture.jsonl
+
+# Tableau comparatif
+python3 scripts/bench/report.py Chromium=web-chromium.jsonl Mac=app-import.jsonl
+```
+
+Les fichiers de la bibliothèque d'essai sont des copies APFS de quelques modèles : 10 000 fichiers occupent environ 400 Mo sur le disque, mais 39 Go pour une sauvegarde ou une synchronisation. Gardez-la hors de Documents, du Bureau ou de tout dossier sauvegardé.
+
+Le parcours (`src/bench/scenario.ts`) n'est chargé que sur demande : `?bench` dans l'adresse, ou la variable d'environnement `METAMAP_BENCH` pour l'application. Les mesures elles-mêmes (`src/lib/perf.ts`) sont toujours relevées en mémoire, à coût négligeable.
+
 ## Architecture
 
 ```
 src/
 ├── App.tsx                 Composition des vues, sélection, actions
 ├── platform/desktop.ts     Fonctions propres à l'application Mac (dossiers, Corbeille, Finder…)
+├── bench/scenario.ts       Parcours de mesure des performances (chargé sur demande)
 ├── hooks/
 │   ├── useLibrary.ts       Bibliothèque : import en file d'attente, corbeille, favoris, albums
 │   ├── useDisplayUrl.ts    Image affichable en taille réelle (conversion HEIC)
@@ -117,9 +145,12 @@ src/
 │   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly)
 │   ├── metadataParsers.ts  Dates, coordonnées, orientation (fonctions pures, testées)
 │   ├── imageSize.ts        Dimensions lues dans l'en-tête (JPEG, PNG, GIF, WebP, HEIC)
-│   ├── thumbnails.ts       Miniatures : cache limité, tâches en parallèle plafonnées
+│   ├── thumbnails.ts       Miniatures : cache limité, file par ordre d'urgence, annulation
+│   ├── taskQueue.ts        File de tâches à priorité, avec annulation (testée)
+│   ├── galleryLayout.ts    Rangées de la galerie calculées d'avance (testées)
 │   ├── library.ts          Filtres, recherche, tri, regroupement, plan d'import (testés)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
+│   ├── perf.ts             Mesures de durée (import, vignettes, affichage)
 │   └── …
 └── components/
     ├── Gallery.tsx, PlacesView.tsx, FoldersView.tsx, SettingsView.tsx
@@ -130,6 +161,7 @@ src-tauri/                  Application Mac (Rust)
 ├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement
 ├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb:// et gardées sur le disque
 ├── src/menu.rs             Barre de menus en français
+├── src/bench.rs            Journal de mesures (actif seulement avec METAMAP_BENCH)
 ├── tauri.conf.json         Fenêtre, règles de sécurité (CSP), paquet macOS
 └── app-icon.svg            Dessin de l'icône (icônes générées avec `npx tauri icon`)
 ```

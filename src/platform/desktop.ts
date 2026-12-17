@@ -96,6 +96,15 @@ export function nativeThumbnailUrl(path: string, size: number, version: number):
   return `${convertFileSrc(path, 'thumb')}?size=${Math.round(size)}&v=${Math.round(version)}`;
 }
 
+/** Parcours de mesure (scripts/bench) : fichier du journal, ou null en usage normal. */
+export function benchOutput(): Promise<string | null> {
+  return invoke<string | null>('bench_output');
+}
+
+export function benchWrite(lines: string[]): Promise<void> {
+  return invoke('bench_write', { lines });
+}
+
 export function launchPaths(): Promise<string[]> {
   return invoke<string[]>('launch_paths');
 }
