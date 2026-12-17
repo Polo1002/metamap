@@ -3,10 +3,11 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import type { MapStyle, MediaItem } from '../../types';
 import { formatBytes, formatCoordinates, formatDuration, formatLongDate, formatNumber, formatWeekdayTime } from '../../lib/format';
 import { getCachedPlaceName, reversePlaceName } from '../../lib/geocode';
+import { cityLabel, nearestCity, useCityIndex } from '../../lib/places';
 import { FEW_METADATA_THRESHOLD, hasLocation, megapixels } from '../../lib/library';
 import { TILE_LAYERS, openStreetMapUrl } from '../../lib/mapTiles';
 import { readAllMetadata, type MetadataGroup } from '../../lib/metadata';
-import { cameraLabel } from '../../lib/metadataParsers';
+import { cameraLabel, lensLabel } from '../../lib/metadataParsers';
 import { IconButton } from '../ui/Button';
 
 const LocationMap = lazy(() => import('./LocationMap'));
@@ -107,7 +108,11 @@ interface InfoPanelProps {
 export default function InfoPanel({ item, mapStyle, placeNames, onClose }: InfoPanelProps) {
   const located = hasLocation(item);
   const place = usePlaceName(item, located && placeNames, TILE_LAYERS[mapStyle].language);
+  // Ville trouvée sur place, sans connexion : affichée tout de suite, ou à la place du nom en ligne s'il est désactivé.
+  const cities = useCityIndex(located);
+  const nearest = cities && located ? nearestCity(cities, item.lat!, item.lon!) : null;
   const camera = cameraLabel(item.make, item.model);
+  const lens = lensLabel(item.lens, item.model);
   const mpx = megapixels(item);
 
   return (
@@ -131,13 +136,15 @@ export default function InfoPanel({ item, mapStyle, placeNames, onClose }: InfoP
 
           <Row icon={<Camera />}>
             <p>{camera ?? 'Appareil inconnu'}</p>
-            {item.lens && <p className="text-sm text-muted">{item.lens}</p>}
+            {lens && <p className="text-sm text-muted">{lens}</p>}
             {item.settings.length > 0 && (
-              <p className="mt-0.5 flex flex-wrap gap-x-3 text-sm text-muted tabular-nums">
+              <ul aria-label="Réglages de prise de vue" className="mt-2 flex flex-wrap gap-1.5 text-[13px] text-ink tabular-nums">
                 {item.settings.map((setting) => (
-                  <span key={setting}>{setting}</span>
+                  <li key={setting} className="rounded-md border border-line bg-surface-2 px-1.5 py-0.5">
+                    {setting}
+                  </li>
                 ))}
-              </p>
+              </ul>
             )}
             {item.kind === 'video' && item.duration ? <p className="text-sm text-muted">Durée {formatDuration(item.duration)}</p> : null}
           </Row>
@@ -157,7 +164,7 @@ export default function InfoPanel({ item, mapStyle, placeNames, onClose }: InfoP
           <Row icon={located ? <MapPin className="text-pin" /> : <MapPinOff />}>
             {located ? (
               <>
-                <p>{place.name ?? (place.loading ? 'Recherche du lieu…' : 'Lieu')}</p>
+                <p>{place.name ?? (nearest ? cityLabel(nearest) : place.loading ? 'Recherche du lieu…' : 'Lieu')}</p>
                 <p className="text-sm text-muted tabular-nums">{formatCoordinates(item.lat!, item.lon!)}</p>
                 <div className="mt-3 h-44 overflow-hidden rounded-xl border border-line bg-surface-2">
                   <Suspense fallback={null}>

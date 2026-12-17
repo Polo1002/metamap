@@ -81,3 +81,12 @@ export async function downloadFiles(files: Array<{ file: { blob: () => Promise<B
     downloadBlob(await entry.file.blob(), entry.name);
   }
 }
+
+const NON_TEXT_INPUTS = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image']);
+
+/** L'élément reçoit-il du texte tapé ? Un curseur ou une case à cocher, non : les raccourcis restent actifs. */
+export function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return true;
+  return target instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(target.type);
+}

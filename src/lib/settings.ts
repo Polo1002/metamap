@@ -46,14 +46,22 @@ export const SORT_LABELS: Record<SortOption, string> = {
   type: 'Format de fichier',
 };
 
+/** Hauteur des rangées de la galerie (px), de la plus petite à la plus grande vignette. */
+export const TILE_SIZES = [104, 144, 190, 244, 316] as const;
+const DEFAULT_TILE_SIZE = 2;
+
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'auto',
   mapStyle: 'fr',
   placeNames: true,
-  badges: { quality: true, location: true, metadata: true },
+  badges: { quality: true, location: true, metadata: true, always: false },
   sort: 'date-desc',
   nav: DEFAULT_NAV,
+  tileSize: DEFAULT_TILE_SIZE,
 };
+
+/** Indice de taille borné à TILE_SIZES. */
+export const clampTileSize = (index: number) => Math.min(Math.max(Math.round(index), 0), TILE_SIZES.length - 1);
 
 const THEMES: ThemeMode[] = ['auto', 'light', 'dark'];
 const MAP_STYLES: MapStyle[] = ['fr', 'osm'];
@@ -102,9 +110,11 @@ export function normalizeSettings(value: unknown): Settings {
       quality: bool(badges.quality, true),
       location: bool(badges.location, true),
       metadata: bool(badges.metadata, true),
+      always: bool(badges.always, false),
     },
     sort: pick(value.sort, Object.keys(SORT_LABELS) as SortOption[], DEFAULT_SETTINGS.sort),
     nav: normalizeNav(value.nav),
+    tileSize: typeof value.tileSize === 'number' && Number.isFinite(value.tileSize) ? clampTileSize(value.tileSize) : DEFAULT_TILE_SIZE,
   };
 }
 
