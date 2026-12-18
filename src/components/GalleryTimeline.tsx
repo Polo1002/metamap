@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
-import { APP_HEADER_HEIGHT, useScrollPosition, type ScrollFrame } from '../hooks/useGalleryScroll';
+import { APP_HEADER_HEIGHT, STATUS_BAR_HEIGHT, useScrollPosition, type ScrollFrame } from '../hooks/useGalleryScroll';
 import { headerAt, headerBlocks, type GalleryLayout } from '../lib/galleryLayout';
 
 /** Marge en haut et en bas de la frise. */
@@ -36,7 +36,7 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
     (position, frame) => {
       frameRef.current = frame;
       const next: Geometry = {
-        track: Math.max(0, window.innerHeight - APP_HEADER_HEIGHT - 2 * PAD),
+        track: Math.max(0, window.innerHeight - APP_HEADER_HEIGHT - STATUS_BAR_HEIGHT - 2 * PAD),
         scrollable: Math.max(1, layout.height - frame.height()),
         position: Math.min(Math.max(position, 0), layout.height),
       };
@@ -143,7 +143,7 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
       }}
       onPointerLeave={() => !drag.current && setHover(null)}
       onKeyDown={onKeyDown}
-      className="group/timeline fixed right-0 bottom-0 z-20 w-14 cursor-ns-resize touch-none select-none outline-none focus-visible:bg-surface-2/80"
+      className="group/timeline fixed right-0 bottom-[33px] z-20 w-14 cursor-ns-resize touch-none select-none outline-none focus-visible:bg-surface-2/80"
       style={{ top: APP_HEADER_HEIGHT }}
     >
       <div className="absolute inset-x-0" style={{ top: PAD, height: track }}>

@@ -38,6 +38,8 @@ export interface MediaItem {
   codec?: string;
   lat?: number;
   lon?: number;
+  /** Lieu ajouté à la main dans MetaMap (le fichier n'est pas modifié). */
+  manualPlace?: boolean;
   description?: string;
   metadataCount: number;
 }
@@ -58,6 +60,7 @@ export type CoreViewId =
   | 'places'
   | 'photos'
   | 'videos'
+  | 'duplicates'
   | 'trash';
 
 export type AlbumViewId = `album:${string}`;

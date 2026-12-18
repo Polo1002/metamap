@@ -11,6 +11,9 @@ const ADD_FOLDER: &str = "add-folder";
 const REFRESH_FOLDERS: &str = "refresh-folders";
 const TILES_LARGER: &str = "tiles-larger";
 const TILES_SMALLER: &str = "tiles-smaller";
+const UNDO: &str = "undo";
+const SHOW_PALETTE: &str = "show-palette";
+const SHOW_SHORTCUTS: &str = "show-shortcuts";
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let about = AboutMetadataBuilder::new()
@@ -56,9 +59,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .build()?;
 
-    // Indispensable pour copier, coller et tout sélectionner dans les champs de texte.
+    // Indispensable pour copier, coller et tout sélectionner dans les champs de texte. « Annuler »
+    // défait la dernière action de MetaMap (corbeille, favoris, albums), ou la saisie dans un champ.
     let edit = SubmenuBuilder::new(app, "Édition")
-        .item(&PredefinedMenuItem::undo(app, Some("Annuler"))?)
+        .item(
+            &MenuItemBuilder::with_id(UNDO, "Annuler")
+                .accelerator("CmdOrCtrl+Z")
+                .build(app)?,
+        )
         .item(&PredefinedMenuItem::redo(app, Some("Rétablir"))?)
         .separator()
         .item(&PredefinedMenuItem::cut(app, Some("Couper"))?)
@@ -99,14 +107,32 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .build()?;
 
+    let help = SubmenuBuilder::new(app, "Aide")
+        .item(
+            &MenuItemBuilder::with_id(SHOW_PALETTE, "Palette de commandes")
+                .accelerator("CmdOrCtrl+K")
+                .build(app)?,
+        )
+        .item(&MenuItemBuilder::with_id(SHOW_SHORTCUTS, "Raccourcis clavier").build(app)?)
+        .build()?;
+
     MenuBuilder::new(app)
-        .items(&[&application, &file, &edit, &view, &window])
+        .items(&[&application, &file, &edit, &view, &window, &help])
         .build()
 }
 
 pub fn handle<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     let id = event.id().as_ref();
-    if [ADD_FOLDER, REFRESH_FOLDERS, TILES_LARGER, TILES_SMALLER].contains(&id) {
+    let commands = [
+        ADD_FOLDER,
+        REFRESH_FOLDERS,
+        TILES_LARGER,
+        TILES_SMALLER,
+        UNDO,
+        SHOW_PALETTE,
+        SHOW_SHORTCUTS,
+    ];
+    if commands.contains(&id) {
         let _ = app.emit("menu", id);
     }
 }

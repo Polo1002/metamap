@@ -1,5 +1,5 @@
 import { Check, CheckCircle2, Circle, ImageOff, MapPinOff, Play, Star } from 'lucide-react';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { createContext, type KeyboardEvent, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BadgeSettings, MediaItem } from '../types';
 import { APP_HEADER_HEIGHT, scrollParent, useScrollPosition } from '../hooks/useGalleryScroll';
 import { useInView } from '../hooks/useInView';
@@ -14,6 +14,18 @@ import GalleryTimeline from './GalleryTimeline';
 export interface SelectGesture {
   shiftKey: boolean;
 }
+
+/** Gestes avancés sur les vignettes (clic droit, glisser), fournis sans passer par chaque rangée. */
+export interface GalleryActions {
+  onContextMenu?: (item: MediaItem, point: { x: number; y: number }) => void;
+  /** Glisser une vignette : appelé dès que le pointeur a assez bougé, bouton enfoncé. */
+  onBeginDrag?: (item: MediaItem, event: PointerEvent) => void;
+}
+
+const GalleryActionsContext = createContext<GalleryActions>({});
+
+/** Au-delà de ce déplacement (px), un appui sur une vignette devient un glisser. */
+const DRAG_THRESHOLD = 6;
 
 interface TileProps {
   item: MediaItem;
@@ -110,11 +122,16 @@ const Tile = memo(function Tile({ item, favorite, selecting, selected, badges, r
 
   const ratio = tileRatio(item, thumbnail);
   const basis = ratio * rowHeight;
+  const actions = useContext(GalleryActionsContext);
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
+  const draggedRef = useRef(false);
 
   const activate = (event: MouseEvent | KeyboardEvent) => {
     if (selecting || event.metaKey || event.ctrlKey) onToggleSelect(item, { shiftKey: event.shiftKey });
     else onOpen(item);
   };
+
+  const openMenuAt = (point: { x: number; y: number }) => actions.onContextMenu?.(item, point);
 
   const label = `${item.kind === 'video' ? 'Vidéo' : 'Photo'} ${item.name}`;
 
@@ -127,11 +144,51 @@ const Tile = memo(function Tile({ item, favorite, selecting, selected, badges, r
       aria-pressed={selecting ? selected : undefined}
       // État de la miniature, lu par le parcours de mesure (src/bench).
       data-thumb={failed ? 'failed' : thumbnail && loaded === thumbnail.url ? 'ready' : 'pending'}
-      onClick={activate}
+      data-id={item.id}
+      onClick={(event) => {
+        // Le relâchement d'un glisser n'ouvre pas la photo.
+        if (draggedRef.current) {
+          draggedRef.current = false;
+          return;
+        }
+        activate(event);
+      }}
+      onContextMenu={(event) => {
+        if (!actions.onContextMenu) return;
+        event.preventDefault();
+        openMenuAt({ x: event.clientX, y: event.clientY });
+      }}
+      onPointerDown={(event) => {
+        draggedRef.current = false;
+        pressRef.current = null;
+        if (event.button !== 0 || event.pointerType !== 'mouse' || !actions.onBeginDrag) return;
+        if ((event.target as HTMLElement).closest('button')) return;
+        pressRef.current = { x: event.clientX, y: event.clientY };
+      }}
+      onPointerMove={(event) => {
+        const press = pressRef.current;
+        if (!press) return;
+        if ((event.buttons & 1) === 0) {
+          pressRef.current = null;
+          return;
+        }
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD) return;
+        pressRef.current = null;
+        draggedRef.current = true;
+        actions.onBeginDrag?.(item, event.nativeEvent);
+      }}
+      onPointerUp={() => {
+        pressRef.current = null;
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           activate(event);
+        } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          // Menu contextuel au clavier, sous la vignette.
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          openMenuAt({ x: rect.left + 12, y: rect.top + Math.min(rect.height, 48) });
         }
       }}
       className="group relative overflow-hidden bg-tile outline-offset-2 select-none"
@@ -221,6 +278,10 @@ interface GalleryProps {
   timeline?: boolean;
   /** Pincement du pavé tactile : +1 pour agrandir les vignettes, -1 pour les réduire. */
   onResize?: (delta: 1 | -1) => void;
+  /** Clic droit sur une vignette. */
+  onContextMenu?: GalleryActions['onContextMenu'];
+  /** Glisser une vignette (vers un album, les favoris, la corbeille…). */
+  onBeginDrag?: GalleryActions['onBeginDrag'];
 }
 
 function useCompactRows() {
@@ -473,6 +534,8 @@ export default function Gallery({
   onToggleGroup,
   timeline = false,
   onResize,
+  onContextMenu,
+  onBeginDrag,
 }: GalleryProps) {
   const compact = useCompactRows();
   // Sur un téléphone, les vignettes gardent la même progression, en plus petit.
@@ -483,27 +546,30 @@ export default function Gallery({
   const [start, end] = blocksBetween(layout, view.top - OVERSCAN, view.bottom + OVERSCAN);
   useRenderTiming(groups);
   usePinchResize(onResize);
+  const actions = useMemo(() => ({ onContextMenu, onBeginDrag }), [onContextMenu, onBeginDrag]);
 
   return (
-    <div ref={rootRef} className="relative" style={{ height: layout.height }}>
-      <StickyTitle rootRef={rootRef} layout={layout} selection={selection} onToggleGroup={onToggleGroup} />
-      {timeline && !compact && <GalleryTimeline rootRef={rootRef} layout={layout} />}
-      {layout.blocks.slice(start, end).map((block) =>
-        block.kind === 'header' ? (
-          <GroupTitle key={block.key} block={block} selection={selection} onToggleGroup={onToggleGroup} />
-        ) : (
-          <Row
-            key={block.key}
-            block={block}
-            favorites={favorites}
-            selection={selection}
-            badges={badges}
-            rowHeight={rowHeight}
-            onOpen={onOpen}
-            onToggleSelect={onToggleSelect}
-          />
-        ),
-      )}
-    </div>
+    <GalleryActionsContext.Provider value={actions}>
+      <div ref={rootRef} className="relative" style={{ height: layout.height }}>
+        <StickyTitle rootRef={rootRef} layout={layout} selection={selection} onToggleGroup={onToggleGroup} />
+        {timeline && !compact && <GalleryTimeline rootRef={rootRef} layout={layout} />}
+        {layout.blocks.slice(start, end).map((block) =>
+          block.kind === 'header' ? (
+            <GroupTitle key={block.key} block={block} selection={selection} onToggleGroup={onToggleGroup} />
+          ) : (
+            <Row
+              key={block.key}
+              block={block}
+              favorites={favorites}
+              selection={selection}
+              badges={badges}
+              rowHeight={rowHeight}
+              onOpen={onOpen}
+              onToggleSelect={onToggleSelect}
+            />
+          ),
+        )}
+      </div>
+    </GalleryActionsContext.Provider>
   );
 }

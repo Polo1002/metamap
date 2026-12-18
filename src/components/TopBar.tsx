@@ -70,6 +70,9 @@ interface TopBarProps {
   onCancelImport: () => void;
 }
 
+/** Identifiant du champ de recherche : la palette de commandes y place le curseur. */
+export const SEARCH_INPUT_ID = 'recherche';
+
 export default function TopBar(props: TopBarProps) {
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -100,6 +103,7 @@ export default function TopBar(props: TopBarProps) {
           <Search className="size-4 shrink-0 text-faint" aria-hidden />
           <input
             ref={searchRef}
+            id={SEARCH_INPUT_ID}
             type="search"
             value={props.query}
             onChange={(event) => props.onQueryChange(event.target.value)}

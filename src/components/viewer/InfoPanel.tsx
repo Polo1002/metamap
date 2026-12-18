@@ -1,4 +1,4 @@
-import { Calendar, Camera, ExternalLink, File as FileIcon, FileSearch, Loader2, MapPin, MapPinOff, X } from 'lucide-react';
+import { Calendar, Camera, ExternalLink, File as FileIcon, FileSearch, Loader2, MapPin, MapPinOff, MapPinPlus, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import type { MapStyle, MediaItem } from '../../types';
 import { formatBytes, formatCoordinates, formatDuration, formatLongDate, formatNumber, formatWeekdayTime } from '../../lib/format';
@@ -8,7 +8,7 @@ import { FEW_METADATA_THRESHOLD, hasLocation, megapixels } from '../../lib/libra
 import { TILE_LAYERS, openStreetMapUrl } from '../../lib/mapTiles';
 import { readAllMetadata, type MetadataGroup } from '../../lib/metadata';
 import { cameraLabel, lensLabel } from '../../lib/metadataParsers';
-import { IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 
 const LocationMap = lazy(() => import('./LocationMap'));
 
@@ -103,9 +103,11 @@ interface InfoPanelProps {
   mapStyle: MapStyle;
   placeNames: boolean;
   onClose: () => void;
+  /** Choisir ou corriger le lieu (absent dans la corbeille). */
+  onEditPlace?: (item: MediaItem) => void;
 }
 
-export default function InfoPanel({ item, mapStyle, placeNames, onClose }: InfoPanelProps) {
+export default function InfoPanel({ item, mapStyle, placeNames, onClose, onEditPlace }: InfoPanelProps) {
   const located = hasLocation(item);
   const place = usePlaceName(item, located && placeNames, TILE_LAYERS[mapStyle].language);
   // Ville trouvée sur place, sans connexion : affichée tout de suite, ou à la place du nom en ligne s'il est désactivé.
@@ -166,6 +168,7 @@ export default function InfoPanel({ item, mapStyle, placeNames, onClose }: InfoP
               <>
                 <p>{place.name ?? (nearest ? cityLabel(nearest) : place.loading ? 'Recherche du lieu…' : 'Lieu')}</p>
                 <p className="text-sm text-muted tabular-nums">{formatCoordinates(item.lat!, item.lon!)}</p>
+                {item.manualPlace && <p className="mt-1 text-[13px] text-faint">Lieu ajouté dans MetaMap : le fichier n’indique pas celui-ci.</p>}
                 <div className="mt-3 h-44 overflow-hidden rounded-xl border border-line bg-surface-2">
                   <Suspense fallback={null}>
                     <LocationMap lat={item.lat!} lon={item.lon!} mapStyle={mapStyle} />
@@ -180,11 +183,21 @@ export default function InfoPanel({ item, mapStyle, placeNames, onClose }: InfoP
                   Ouvrir dans OpenStreetMap
                   <ExternalLink className="size-3.5" />
                 </a>
+                {onEditPlace && (
+                  <Button variant="ghost" size="sm" icon={<MapPinPlus className="size-4" />} className="mt-2 -ml-3 flex" onClick={() => onEditPlace(item)}>
+                    {item.manualPlace ? 'Modifier ou retirer le lieu…' : 'Corriger le lieu…'}
+                  </Button>
+                )}
               </>
             ) : (
               <>
                 <p>Pas de coordonnées GPS</p>
                 <p className="text-sm text-muted">Ce fichier n’indique pas où il a été pris.</p>
+                {onEditPlace && (
+                  <Button size="sm" icon={<MapPinPlus className="size-4" />} className="mt-3" onClick={() => onEditPlace(item)}>
+                    Ajouter un lieu…
+                  </Button>
+                )}
               </>
             )}
           </Row>

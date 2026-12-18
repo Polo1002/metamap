@@ -10,6 +10,7 @@ export const NAV_LABELS: Record<CoreViewId, string> = {
   places: 'Lieux',
   photos: 'Photos',
   videos: 'Vidéos',
+  duplicates: 'Doublons',
   trash: 'Corbeille',
 };
 
@@ -25,6 +26,7 @@ export const DEFAULT_NAV: NavItemConfig[] = [
   { id: 'photos', section: 'collections', visible: true },
   { id: 'videos', section: 'collections', visible: true },
   { id: 'screenshots', section: 'collections', visible: true },
+  { id: 'duplicates', section: 'bottom', visible: true },
   { id: 'trash', section: 'bottom', visible: true },
 ];
 
