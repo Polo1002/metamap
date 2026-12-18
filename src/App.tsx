@@ -11,6 +11,7 @@ import { useMarquee } from './hooks/useMarquee';
 import { useSelection } from './hooks/useSelection';
 import { useTileDrag } from './hooks/useTileDrag';
 import { useTheme } from './hooks/useTheme';
+import { useThumbnailPreparation } from './hooks/useThumbnailPreparation';
 import { useViewData } from './hooks/useViewData';
 import { fromFileList } from './lib/files';
 import { hasFilters, NO_FILTERS, type QuickFilters } from './lib/filters';
@@ -105,6 +106,8 @@ export default function App() {
   }, [importFolders, notify]);
 
   const dragging = useFolderDrop({ importFolders, importSources, notify });
+  // Vignettes préparées à l'avance (application Mac, sur secteur) : la vue affichée d'abord.
+  useThumbnailPreparation(active, isGalleryView || isPlaces ? sorted : active, library.importStatus !== null);
   const actions = useItemActions({ library, itemsById, currentAlbum, trashed, notify, dialogs, clearSelection, leaveSelectionIfAll, setView });
 
   // ---------------------------------------------------------------------------
