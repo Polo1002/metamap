@@ -186,7 +186,7 @@ Tout se fait avec les outils gratuits de GitHub.
   git push origin v2.0.0
   ```
 
-  [`.github/workflows/release.yml`](.github/workflows/release.yml) construit alors l'application pour Apple Silicon et Intel, et prépare une publication en brouillon dans Releases, avec l'image disque et le texte de [`.github/release-notes.md`](.github/release-notes.md) suivi de la liste des changements. Relisez-la, puis publiez-la (Edit > Publish release). Les machines macOS de GitHub sont gratuites pour un dépôt public ; pour un dépôt privé, elles décomptent dix fois leur durée du quota gratuit mensuel.
+  [`.github/workflows/release.yml`](.github/workflows/release.yml) construit alors l'application pour Apple Silicon et Intel, et prépare une publication en brouillon dans Releases, avec l'image disque et le texte de [`.github/release-notes.md`](.github/release-notes.md) suivi de la liste des changements. Relisez-la, puis publiez-la (Edit > Publish release). Si GitHub n'a pas de machine Mac Apple Silicon libre (le travail est abandonné au bout de 15 minutes d'attente), relancez la construction sur ses Mac Intel, qui construisent aussi pour Apple Silicon : `gh workflow run release.yml -f tag=v2.0.0 -f machine=macos-15-intel`. Les machines macOS de GitHub sont gratuites pour un dépôt public ; pour un dépôt privé, elles décomptent dix fois leur durée du quota gratuit mensuel.
 
 ## Architecture
 
