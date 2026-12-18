@@ -9,6 +9,13 @@ MetaMap existe en deux versions, qui partagent la même interface :
 
 Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateur.
 
+## Essayer MetaMap
+
+- **Dans le navigateur, sans rien installer** : <https://polo1002.github.io/metamap/>. Choisissez un dossier de photos : il est lu sur votre ordinateur, rien n'est envoyé.
+- **Sur Mac** (macOS 13 ou plus récent, Apple Silicon ou Intel) : téléchargez `MetaMap_…_universal.dmg` dans la [dernière publication](https://github.com/Polo1002/metamap/releases/latest), ouvrez-le et glissez MetaMap dans le dossier Applications. La première fois, macOS demande votre accord : voir [Première ouverture sur Mac](#première-ouverture-sur-mac).
+
+MetaMap est gratuite et open source, sous [licence MIT](LICENSE).
+
 ## Fonctionnalités
 
 - **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri). Taille des vignettes réglable (curseur, ⌘+ et ⌘−, pincement du pavé tactile). Le mois en cours reste affiché en haut pendant le défilement, chaque mois se sélectionne d'un clic, et une frise chronologique à droite permet de sauter d'une année ou d'un mois à l'autre. Seules les rangées proches de l'écran existent dans la page : défilement, tri et recherche restent instantanés avec des dizaines de milliers de photos. Les miniatures à l'écran passent en premier, celles qu'on a dépassées sont abandonnées.
@@ -78,6 +85,20 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 
 Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus.
 
+### Première ouverture sur Mac
+
+MetaMap est signée sur la machine qui la construit, mais pas enregistrée auprès d'Apple : l'enregistrement (certificat de développeur et notarisation) est payant, et MetaMap est gratuite. La première fois, macOS bloque donc son ouverture :
+
+1. Ouvrez MetaMap. Un message dit qu'Apple ne peut pas vérifier l'app : cliquez sur **Terminé** (pas sur « Placer dans la corbeille »).
+2. Ouvrez **Réglages Système > Confidentialité et sécurité**, descendez jusqu'à la partie « Sécurité » et cliquez sur **Ouvrir quand même** à côté de MetaMap.
+3. Confirmez avec votre mot de passe ou Touch ID, puis cliquez encore sur **Ouvrir quand même**.
+
+Ensuite, MetaMap s'ouvre normalement. Une nouvelle version téléchargée demandera de nouveau cet accord. Ceux qui préfèrent le Terminal peuvent retirer la marque « téléchargé d'Internet » à la place des étapes 1 à 3 :
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MetaMap.app
+```
+
 ### Construire l'application
 
 Prérequis, en plus de Node.js : [Rust](https://rustup.rs) et les outils en ligne de commande d'Apple (`xcode-select --install`). Xcode lui-même n'est pas nécessaire.
@@ -87,7 +108,7 @@ npm install
 npm run app:build
 ```
 
-L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.app` : glissez-la dans le dossier Applications. Elle est signée localement mais pas notariée par Apple : sur un autre Mac, il faut l'ouvrir une première fois par clic droit, puis Ouvrir. La compilation occupe environ 2 Go dans `src-tauri/target`, que `cargo clean` (dans `src-tauri/`) libère.
+L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.app` : glissez-la dans le dossier Applications. Construite sur votre Mac, elle s'ouvre sans confirmation ; copiée sur un autre Mac, voir [Première ouverture sur Mac](#première-ouverture-sur-mac). La compilation occupe environ 2 Go dans `src-tauri/target`, que `cargo clean` (dans `src-tauri/`) libère.
 
 `npm run app` lance l'application en mode développement, avec rechargement automatique de l'interface.
 
@@ -121,11 +142,11 @@ L'application s'ouvre sur <http://localhost:3000>.
 | `npm run app` | Application Mac en mode développement |
 | `npm run app:build` | Construit l'application Mac |
 
-Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Cloudflare Pages, Netlify, GitHub Pages…) ou ouvert avec `npm run preview`.
+Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Cloudflare Pages, Netlify, GitHub Pages…) ou ouvert avec `npm run preview`. Pour le servir dans un sous-dossier, compilez avec ce sous-dossier : `npx vite build --base /metamap/`.
 
 ### Essai de bout en bout
 
-`e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape.
+`e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape, et `E2E_BASE=/metamap/` sert la page dans un sous-dossier, comme GitHub Pages (après `npx vite build --base /metamap/`).
 
 ### Mesurer les performances
 
@@ -152,6 +173,20 @@ python3 scripts/bench/report.py Chromium=web-chromium.jsonl Mac=app-import.jsonl
 Les fichiers de la bibliothèque d'essai sont des copies APFS de quelques modèles : 10 000 fichiers occupent environ 400 Mo sur le disque, mais 39 Go pour une sauvegarde ou une synchronisation. Gardez-la hors de Documents, du Bureau ou de tout dossier sauvegardé.
 
 Le parcours (`src/bench/scenario.ts`) n'est chargé que sur demande : `?bench` dans l'adresse, ou la variable d'environnement `METAMAP_BENCH` pour l'application. Les mesures elles-mêmes (`src/lib/perf.ts`) sont toujours relevées en mémoire, à coût négligeable.
+
+## Publication
+
+Tout se fait avec les outils gratuits de GitHub.
+
+- **Version web** : à chaque envoi sur `main`, [`.github/workflows/pages.yml`](.github/workflows/pages.yml) la compile pour le sous-dossier `/metamap/` et la publie sur GitHub Pages. GitHub Pages n'est gratuit que pour un dépôt public ; il faut aussi choisir une fois Settings > Pages > Build and deployment > Source : « GitHub Actions ».
+- **Application Mac** : changez le numéro de version dans `package.json`, `src-tauri/tauri.conf.json` et `src-tauri/Cargo.toml` (puis `cargo check` dans `src-tauri/` pour mettre `Cargo.lock` à jour), envoyez ces changements sur `main`, puis l'étiquette de version :
+
+  ```bash
+  git tag v2.0.0
+  git push origin v2.0.0
+  ```
+
+  [`.github/workflows/release.yml`](.github/workflows/release.yml) construit alors l'application pour Apple Silicon et Intel, et prépare une publication en brouillon dans Releases, avec l'image disque et le texte de [`.github/release-notes.md`](.github/release-notes.md) suivi de la liste des changements. Relisez-la, puis publiez-la (Edit > Publish release). Les machines macOS de GitHub sont gratuites pour un dépôt public ; pour un dépôt privé, elles décomptent dix fois leur durée du quota gratuit mensuel.
 
 ## Architecture
 
@@ -241,6 +276,17 @@ Les bibliothèques lourdes (conversion HEIC, analyse vidéo, carte, retouche) et
 curl -fLO https://download.geonames.org/export/dump/cities15000.zip && unzip cities15000.zip
 python3 -I scripts/places/build_cities.py cities15000.txt src/data/villes.tsv
 ```
+
+## Contribuer
+
+Les signalements de problèmes et les propositions de changements sont bienvenus, en français ou en anglais. Avant d'envoyer une modification, `npm run check` (types, lint, tests) et `npm run build && npm run e2e` doivent passer ; pour l'application Mac, `cargo fmt`, `cargo clippy --all-targets -- -D warnings` et `cargo test --lib` dans `src-tauri/`.
+
+## Licence
+
+MetaMap est distribuée sous [licence MIT](LICENSE) : vous pouvez l'utiliser, la modifier et la partager librement, en gardant la mention de licence.
+
+- La liste des villes vient de [GeoNames](https://www.geonames.org/) (licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+- Les fonds de carte et les noms de lieux précis viennent d'[OpenStreetMap](https://www.openstreetmap.org/copyright) (© les contributeurs d'OpenStreetMap, licence ODbL) ; la carte affiche cette mention.
 
 ## Historique
 
