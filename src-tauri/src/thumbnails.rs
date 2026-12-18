@@ -6,12 +6,16 @@
 //! page. Les vignettes sont rangées dans ~/Library/Caches/<identifiant>/thumbnails.
 
 use crate::files::AllowedRoots;
+use serde::Serialize;
+use std::collections::VecDeque;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::http::{Request, Response, StatusCode};
-use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder};
 
 /// À changer si le format des vignettes change, pour ne pas resservir les anciennes.
 const CACHE_VERSION: u32 = 1;
@@ -204,6 +208,26 @@ fn shard_dir(root: &Path, key: &str) -> PathBuf {
     root.join(&key[..2])
 }
 
+/// Range une vignette dans le cache ; rend le nombre d'octets écrits (0 en cas d'échec).
+fn store(shard: &Path, key: &str, thumbnail: &Thumbnail) -> u64 {
+    if fs::create_dir_all(shard).is_err() {
+        return 0;
+    }
+    let target = shard.join(format!(
+        "{key}_{}x{}.jpg",
+        thumbnail.width, thumbnail.height
+    ));
+    let temporary = shard.join(format!("{key}.tmp{}", std::process::id()));
+    if fs::write(&temporary, &thumbnail.jpeg).is_err() {
+        return 0;
+    }
+    if fs::rename(&temporary, &target).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return 0;
+    }
+    thumbnail.jpeg.len() as u64
+}
+
 /// `source` : « cache » (déjà sur le disque) ou « rendu » ; `elapsed` sert au journal de mesures.
 fn ok_response(
     jpeg: Vec<u8>,
@@ -276,19 +300,11 @@ fn respond<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Respon
     let Some(thumbnail) = rendered else {
         return error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     };
-    if let Some(shard) = shard
-        && fs::create_dir_all(&shard).is_ok()
-    {
-        let target = shard.join(format!(
-            "{key}_{}x{}.jpg",
-            thumbnail.width, thumbnail.height
-        ));
-        let temporary = shard.join(format!("{key}.tmp{}", std::process::id()));
-        if fs::write(&temporary, &thumbnail.jpeg).is_ok()
-            && fs::rename(&temporary, &target).is_err()
-        {
-            let _ = fs::remove_file(&temporary);
-        }
+    if let Some(shard) = shard {
+        let written = store(&shard, &key, &thumbnail);
+        app.state::<Preparation>()
+            .cache_bytes
+            .fetch_add(written, Ordering::Relaxed);
     }
     ok_response(
         thumbnail.jpeg,
@@ -306,10 +322,297 @@ pub fn handle<R: Runtime>(
     responder: UriSchemeResponder,
 ) {
     let app = context.app_handle().clone();
+    ON_SCREEN.fetch_add(1, Ordering::SeqCst);
+    mark_screen_activity();
     tauri::async_runtime::spawn_blocking(move || {
         let response = respond(&app, &request);
+        mark_screen_activity();
+        ON_SCREEN.fetch_sub(1, Ordering::SeqCst);
         responder.respond(response);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Préparation à l'avance : sur secteur, les vignettes de toute la bibliothèque sont fabriquées
+// en arrière-plan, dans l'ordre de la galerie, pour que le défilement les trouve déjà prêtes.
+// Elle cède la place aux vignettes demandées par l'écran, tourne en basse priorité (cœurs
+// économes), s'arrête sur batterie ou en mode économie d'énergie, et avant que le cache ne
+// dépasse la place prévue.
+// ---------------------------------------------------------------------------
+
+pub const PREPARATION_EVENT: &str = "thumbnails-preparation";
+/// Vignettes demandées par l'écran en cours de fabrication.
+static ON_SCREEN: AtomicUsize = AtomicUsize::new(0);
+/// Dernière demande de l'écran (millisecondes depuis 1970).
+static LAST_SCREEN_MS: AtomicU64 = AtomicU64::new(0);
+/// La préparation reprend quand l'écran n'a rien demandé depuis ce délai (défilement arrêté).
+const SCREEN_QUIET: Duration = Duration::from_millis(1000);
+const POWER_CHECK: Duration = Duration::from_secs(20);
+const STATUS_INTERVAL: Duration = Duration::from_millis(700);
+
+#[derive(Default)]
+pub struct Preparation {
+    state: Mutex<PreparationState>,
+    wake: Condvar,
+    /// Place occupée par le cache, connue après le premier parcours ; mise à jour à chaque écriture.
+    cache_bytes: AtomicU64,
+}
+
+#[derive(Default)]
+struct PreparationState {
+    queue: VecDeque<(String, u32)>,
+    total: usize,
+    done: usize,
+    paused: Option<&'static str>,
+    workers: usize,
+    cache_measured: bool,
+    last_status: Option<Instant>,
+}
+
+/// État envoyé à l'interface (Réglages).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparationStatus {
+    done: usize,
+    total: usize,
+    /// « batterie », « économie d'énergie » ou « cache plein ».
+    paused: Option<&'static str>,
+}
+
+impl Preparation {
+    fn lock(&self) -> MutexGuard<'_, PreparationState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn status_of(state: &PreparationState) -> PreparationStatus {
+    PreparationStatus {
+        done: state.done,
+        total: state.total,
+        paused: state.paused,
+    }
+}
+
+fn emit_status<R: Runtime>(app: &AppHandle<R>, state: &mut PreparationState, force: bool) {
+    let due = state
+        .last_status
+        .is_none_or(|last| last.elapsed() >= STATUS_INTERVAL);
+    if force || due {
+        state.last_status = Some(Instant::now());
+        let _ = app.emit(PREPARATION_EVENT, status_of(state));
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn mark_screen_activity() {
+    LAST_SCREEN_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Attend que l'écran soit servi et calme : la préparation n'utilise que le temps libre.
+fn wait_for_quiet_screen() {
+    loop {
+        let quiet_for = now_ms().saturating_sub(LAST_SCREEN_MS.load(Ordering::Relaxed));
+        if ON_SCREEN.load(Ordering::SeqCst) == 0 && quiet_for >= SCREEN_QUIET.as_millis() as u64 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Fabrique la vignette si elle n'est pas déjà dans le cache ; rend les octets écrits.
+fn prepare_one(root: &Path, path: &Path, size: u32) -> u64 {
+    let Ok(metadata) = fs::metadata(path) else {
+        return 0;
+    };
+    let key = cache_key(path, &metadata, size);
+    let shard = shard_dir(root, &key);
+    if find_cached(&shard, &key).is_some() {
+        return 0;
+    }
+    match std::panic::catch_unwind(|| render(path, size)) {
+        Ok(Some(thumbnail)) => store(&shard, &key, &thumbnail),
+        _ => 0,
+    }
+}
+
+/// Pourquoi la préparation doit attendre : Mac sur batterie, ou en mode économie d'énergie.
+fn power_pause() -> Option<&'static str> {
+    if power::low_power_mode() {
+        Some("économie d'énergie")
+    } else if power::on_battery() {
+        Some("batterie")
+    } else {
+        None
+    }
+}
+
+fn prepare_loop<R: Runtime>(app: AppHandle<R>) {
+    lower_priority();
+    let Some(root) = cache_dir(&app) else { return };
+    let preparation = app.state::<Preparation>();
+    {
+        let mut state = preparation.lock();
+        if !state.cache_measured {
+            state.cache_measured = true;
+            drop(state);
+            let bytes = cached_files(&root).iter().map(|(_, size, _)| size).sum();
+            preparation.cache_bytes.store(bytes, Ordering::Relaxed);
+        }
+    }
+    loop {
+        // Attend du travail, puis le secteur.
+        let (path, size) = {
+            let mut state = preparation.lock();
+            loop {
+                if state.queue.is_empty() {
+                    state = preparation
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    continue;
+                }
+                if preparation.cache_bytes.load(Ordering::Relaxed) >= CACHE_TARGET_BYTES {
+                    // Plus de place prévue : on s'arrête ici, le reste se fera à l'affichage.
+                    state.queue.clear();
+                    state.paused = Some("cache plein");
+                    emit_status(&app, &mut state, true);
+                    continue;
+                }
+                if let Some(reason) = power_pause() {
+                    if state.paused != Some(reason) {
+                        state.paused = Some(reason);
+                        emit_status(&app, &mut state, true);
+                    }
+                    state = preparation
+                        .wake
+                        .wait_timeout(state, POWER_CHECK)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0;
+                    continue;
+                }
+                if state.paused.is_some() {
+                    state.paused = None;
+                    emit_status(&app, &mut state, true);
+                }
+                if let Some(next) = state.queue.pop_front() {
+                    break next;
+                }
+            }
+        };
+        // Les vignettes demandées par l'écran passent d'abord.
+        wait_for_quiet_screen();
+        // Vérifié ici plutôt qu'à la réception de la liste, pour ne pas bloquer l'interface.
+        let written = match app.state::<AllowedRoots>().check(&path) {
+            Ok(path) => prepare_one(&root, &path, size),
+            Err(_) => 0,
+        };
+        preparation
+            .cache_bytes
+            .fetch_add(written, Ordering::Relaxed);
+        let mut state = preparation.lock();
+        state.done = (state.done + 1).min(state.total);
+        let finished = state.done == state.total;
+        emit_status(&app, &mut state, finished);
+    }
+}
+
+/// Fils de préparation : basse priorité (« utility »), sur les cœurs économes quand il y en a.
+#[cfg(target_os = "macos")]
+fn lower_priority() {
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // SAFETY : change seulement la priorité du fil courant.
+    unsafe {
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lower_priority() {}
+
+#[cfg(target_os = "macos")]
+mod power {
+    use objc2_core_foundation::{CFRetained, CFString, CFType};
+    use objc2_foundation::NSProcessInfo;
+    use std::ptr::NonNull;
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> *mut CFType;
+        fn IOPSGetProvidingPowerSourceType(snapshot: *const CFType) -> *const CFString;
+    }
+
+    /// Source d'alimentation actuelle : « AC Power », « Battery Power » ou « UPS Power ».
+    pub fn on_battery() -> bool {
+        // SAFETY : l'instantané est rendu retenu (on le libère à la fin) ; la chaîne lui appartient
+        // et n'est lue que pendant qu'il existe.
+        unsafe {
+            let Some(snapshot) = NonNull::new(IOPSCopyPowerSourcesInfo()) else {
+                return false;
+            };
+            let snapshot = CFRetained::from_raw(snapshot);
+            IOPSGetProvidingPowerSourceType(&*snapshot)
+                .as_ref()
+                .is_some_and(|kind| kind.to_string() == "Battery Power")
+        }
+    }
+
+    pub fn low_power_mode() -> bool {
+        NSProcessInfo::processInfo().isLowPowerModeEnabled()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod power {
+    pub fn on_battery() -> bool {
+        false
+    }
+    pub fn low_power_mode() -> bool {
+        false
+    }
+}
+
+/// Remplace la liste à préparer (chemins et tailles demandées, dans l'ordre de la galerie).
+#[tauri::command]
+pub async fn prepare_thumbnails(
+    app: AppHandle,
+    preparation: State<'_, Preparation>,
+    items: Vec<(String, u32)>,
+) -> Result<PreparationStatus, String> {
+    let queue: VecDeque<(String, u32)> = items
+        .into_iter()
+        .map(|(path, size)| (path, size.clamp(MIN_SIZE, MAX_SIZE)))
+        .collect();
+    let mut state = preparation.lock();
+    state.total = queue.len();
+    state.done = 0;
+    state.queue = queue;
+    if state.paused == Some("cache plein") {
+        state.paused = None;
+    }
+    let wanted = std::thread::available_parallelism()
+        .map(|count| count.get() / 4)
+        .unwrap_or(1)
+        .clamp(1, 3);
+    while state.workers < wanted {
+        state.workers += 1;
+        let app = app.clone();
+        let _ = std::thread::Builder::new()
+            .name("vignettes-a-l-avance".into())
+            .spawn(move || prepare_loop(app));
+    }
+    preparation.wake.notify_all();
+    Ok(status_of(&state))
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +679,9 @@ pub async fn clear_thumbnail_cache(app: AppHandle) -> Result<(), String> {
     let Some(root) = cache_dir(&app) else {
         return Ok(());
     };
+    app.state::<Preparation>()
+        .cache_bytes
+        .store(0, Ordering::Relaxed);
     match fs::remove_dir_all(&root) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

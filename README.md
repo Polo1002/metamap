@@ -58,6 +58,7 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 - Les **fonds de carte** viennent d'OpenStreetMap (seules les coordonnées des tuiles affichées sont demandées).
 - Le **nom de la ville** (liste des lieux, panneau d'informations) est trouvé sur l'ordinateur, sans connexion. Un nom plus précis (rue, quartier) est demandé au service Nominatim d'OpenStreetMap avec des coordonnées arrondies (environ 100 m), seulement à l'ouverture d'un lieu ; ce réglage se désactive dans Réglages > Carte.
 - Favoris, albums, corbeille, dossiers masqués et réglages sont enregistrés localement : dans le stockage du navigateur pour la version web, dans un fichier de l'application sur Mac. Les métadonnées déjà lues sont gardées pour accélérer les ouvertures suivantes.
+- **Version web** : les vignettes sont fabriquées hors de la page (Web Workers), sans saccade pendant le défilement, et gardées dans le navigateur d'une visite à l'autre (12 000 au plus, effaçables depuis les Réglages). Quand la page est calme, celles qui manquent sont préparées en arrière-plan.
 
 ## Application Mac
 
@@ -67,7 +68,9 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Données dans un fichier, avec sauvegardes** : favoris, albums, corbeille, dossiers et réglages sont enregistrés à chaque changement dans `~/Library/Application Support/com.polo1002.metamap/bibliotheque.json`, sans jamais laisser de fichier à moitié écrit. Avant le premier changement de chaque journée, l'état précédent est copié dans `sauvegardes/` (14 jours gardés) ; Réglages > Données permet de restaurer une copie, d'exporter ou d'importer une sauvegarde. Un fichier abîmé est mis de côté et la dernière copie lisible reprise. Au premier lancement de cette version, les données de l'ancien stockage y sont reprises (sans être effacées).
 - **Vraie Corbeille** : vider la corbeille de MetaMap met les fichiers dans la Corbeille du Mac, d'où on peut les récupérer depuis le Finder.
 - **Retouches enregistrées à côté de l'original**, sans jamais écraser un fichier existant.
+- **Lecture rapide** : les informations des photos (ImageIO) et des vidéos (structure MP4 / QuickTime lue en Rust) sont lues par l'application, sur plusieurs cœurs, 64 fichiers à la fois : 10 000 fichiers en 2,5 s au lieu de 9,5 s. La lecture dans la page (exifr, MediaInfo) ne sert plus que pour les autres formats (MKV, AVI, WebM…).
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
+- **Vignettes préparées à l'avance** : sur secteur, celles de toute la bibliothèque sont fabriquées en arrière-plan (vue affichée d'abord, puis de la plus récente à la plus ancienne), en basse priorité et seulement quand l'écran ne demande rien. Pause sur batterie, en mode économie d'énergie, et avant de dépasser la place prévue. L'avancement est affiché dans les Réglages.
 - **Photos HEIC affichées directement**, sans conversion.
 - **Afficher dans le Finder** et **Copier dans un dossier** remplacent le téléchargement.
 - Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), **Édition > Annuler** (⌘Z, qui défait la dernière action ou la saisie dans un champ), **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−) et **Aide > Palette de commandes** (⌘K) et **Raccourcis clavier**.
@@ -158,6 +161,7 @@ src/
 ├── app/commands.tsx        Commandes de la palette (testées)
 ├── platform/desktop.ts     Fonctions propres à l'application Mac (dossiers, Corbeille, Finder, fichier de la bibliothèque…)
 ├── bench/scenario.ts       Parcours de mesure des performances (chargé sur demande)
+├── workers/thumbnail.worker.ts  Vignette d'une photo fabriquée hors de la page (web)
 ├── hooks/
 │   ├── useLibrary.ts       Bibliothèque : import en file d'attente, dossiers suivis en direct
 │   ├── library/            Favoris, corbeille, albums et lieux ajoutés (useCollections), pile d'annulation ⌘Z (useUndoStack)
@@ -166,6 +170,7 @@ src/
 │   ├── useItemActions.ts   Actions sur des éléments : albums, corbeille, export, copie
 │   ├── useAppShortcuts.ts  Raccourcis clavier et commandes de la barre de menus du Mac
 │   ├── useFolderDrop.ts    Dossiers déposés sur la fenêtre
+│   ├── useThumbnailPreparation.ts  Vignettes préparées à l'avance (Mac : macOS sur secteur ; web : page calme)
 │   ├── useTileDrag.ts      Glisser des vignettes vers la barre latérale (au pointeur)
 │   ├── useMarquee.ts       Sélection au rectangle, avec défilement près des bords
 │   ├── useDisplayUrl.ts    Image affichable en taille réelle (conversion HEIC)
@@ -174,10 +179,14 @@ src/
 ├── lib/
 │   ├── mediaFile.ts        Accès commun aux fichiers (navigateur ou disque du Mac)
 │   ├── metadataCache.ts    Métadonnées déjà lues, gardées d'une session à l'autre (IndexedDB)
-│   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly, deux analyses à la fois)
+│   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly), et éléments lus par macOS (testés)
 │   ├── metadataParsers.ts  Dates, coordonnées, orientation (fonctions pures, testées)
 │   ├── imageSize.ts        Dimensions lues dans l'en-tête (JPEG, PNG, GIF, WebP, HEIC)
-│   ├── thumbnails.ts       Miniatures : cache limité, file par ordre d'urgence, annulation
+│   ├── thumbnails.ts       Miniatures : cache limité, file par ordre d'urgence, annulation, préparation en arrière-plan (web)
+│   ├── thumbnailWorkers.ts Fils qui fabriquent les vignettes hors de la page (web)
+│   ├── thumbnailStore.ts   Vignettes gardées dans le navigateur entre deux visites (web)
+│   ├── thumbnailPlan.ts    Tailles des vignettes et ordre de préparation (testés)
+│   ├── batchReader.ts      Demandes regroupées en lots vers l'application (testé)
 │   ├── taskQueue.ts        File de tâches à priorité, avec annulation (testée)
 │   ├── galleryLayout.ts    Rangées de la galerie calculées d'avance (testées)
 │   ├── fullscreen.ts       Plein écran : fenêtre de l'application ou page du navigateur
@@ -187,7 +196,7 @@ src/
 │   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
 │   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
 │   ├── fingerprint.ts      Empreinte du contenu (Rust sur Mac, morceaux SHA-256 dans le navigateur)
-│   ├── indexing.ts         Lecture des fichiers d'un dossier (métadonnées, cache)
+│   ├── indexing.ts         Lecture des fichiers d'un dossier : par lots par macOS, sinon dans la page
 │   ├── linkedFolders.ts    Dossiers suivis : noms uniques, renommage (testé)
 │   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
@@ -213,7 +222,8 @@ src/
 src-tauri/                  Application Mac (Rust)
 ├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement, enregistrement d'un export, empreinte SHA-256
 ├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
-├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb:// et gardées sur le disque
+├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur
+├── src/media_info.rs       Informations des photos (ImageIO) et des vidéos (boîtes MP4 / QuickTime), plusieurs cœurs (testé)
 ├── src/library.rs          Fichier de la bibliothèque : écriture sûre, copie quotidienne, reprise, export et import (testé)
 ├── src/menu.rs             Barre de menus en français
 ├── src/bench.rs            Journal de mesures (actif seulement avec METAMAP_BENCH)

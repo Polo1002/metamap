@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseExifDate,
   cameraLabel,
   describeCameraSettings,
   isPlausibleDate,
@@ -31,6 +32,19 @@ describe('parseVideoDate', () => {
     expect(parseVideoDate('')).toBeNull();
     expect(parseVideoDate(undefined)).toBeNull();
     expect(parseVideoDate('pas une date')).toBeNull();
+  });
+});
+
+describe('parseExifDate', () => {
+  it('lit la date EXIF en heure locale, comme exifr', () => {
+    const date = parseExifDate('2024:07:14 10:05:09');
+    expect(date && [date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()]).toEqual([2024, 6, 14, 10, 5, 9]);
+  });
+
+  it('écarte les dates vides ou absurdes', () => {
+    expect(parseExifDate('0000:00:00 00:00:00')).toBeNull();
+    expect(parseExifDate('    ')).toBeNull();
+    expect(parseExifDate(undefined)).toBeNull();
   });
 });
 

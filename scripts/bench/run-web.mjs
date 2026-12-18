@@ -7,6 +7,9 @@
  *
  * Le navigateur (sans fenêtre) ouvre MetaMap avec `?bench`, choisit le dossier comme le ferait
  * « Choisir un dossier », puis le parcours de src/bench/scenario.ts mesure chaque geste.
+ *
+ * METAMAP_PROFILE=<dossier> : profil de navigateur gardé d'une fois sur l'autre. Une deuxième
+ * mesure avec le même profil chronomètre une deuxième visite (métadonnées et vignettes gardées).
  */
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,8 +22,13 @@ if (!folder) {
 }
 const url = process.env.METAMAP_URL ?? 'http://localhost:4173/?bench';
 
-const browser = await { chromium, webkit }[browserName].launch({ headless: true });
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+const browserType = { chromium, webkit }[browserName];
+const pageOptions = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 };
+const profile = process.env.METAMAP_PROFILE;
+const browser = profile
+  ? await browserType.launchPersistentContext(resolve(profile), { headless: true, ...pageOptions })
+  : await browserType.launch({ headless: true });
+const page = profile ? (browser.pages()[0] ?? (await browser.newPage())) : await browser.newPage(pageOptions);
 page.on('pageerror', (error) => console.error('Erreur dans la page :', error.message));
 
 await page.goto(url);

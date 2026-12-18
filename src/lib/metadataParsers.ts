@@ -28,6 +28,15 @@ export function parseVideoDate(value: unknown): Date | null {
   return isPlausibleDate(date) ? date : null;
 }
 
+/** Date EXIF « 2024:07:14 10:00:00 », en heure locale comme le fait exifr ; null si absente ou absurde. */
+export function parseExifDate(value: unknown): Date | null {
+  if (typeof value !== 'string') return null;
+  const [year, month, day, hours, minutes, seconds] = value.trim().split(/[-: T]/).map(Number);
+  if (!year || !month || !day) return null;
+  const date = new Date(year, month - 1, day, hours || 0, minutes || 0, Math.floor(seconds || 0));
+  return isPlausibleDate(date) ? date : null;
+}
+
 export function isValidCoordinate(lat: unknown, lon: unknown): boolean {
   if (typeof lat !== 'number' || typeof lon !== 'number') return false;
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;

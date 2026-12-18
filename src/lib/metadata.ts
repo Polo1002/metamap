@@ -1,6 +1,7 @@
 import exifr from 'exifr';
 import type { MediaInfo } from 'mediainfo.js';
 import type { MediaItem, SourceFile } from '../types';
+import type { NativeMediaInfo } from '../platform/desktop';
 import type { MediaFile } from './mediaFile';
 import { detectKind, getExtension } from './files';
 import { readImageSize } from './imageSize';
@@ -11,6 +12,7 @@ import {
   isQuarterTurn,
   isQuarterTurnRotation,
   isValidCoordinate,
+  parseExifDate,
   parseLocation,
   parseVideoDate,
 } from './metadataParsers';
@@ -270,8 +272,9 @@ async function extractVideo(source: SourceFile): Promise<MediaItem> {
       item.hasCaptureDate = true;
     }
 
-    item.make = cleanText(general.com_apple_quicktime_make ?? general.com_android_manufacturer);
-    item.model = cleanText(general.com_apple_quicktime_model ?? general.com_android_model);
+    // MediaInfo range la marque et le modèle de l'appareil sous Encoded_Hardware_*.
+    item.make = cleanText(general.Encoded_Hardware_CompanyName ?? general.com_apple_quicktime_make ?? general.com_android_manufacturer);
+    item.model = cleanText(general.Encoded_Hardware_Name ?? general.com_apple_quicktime_model ?? general.com_android_model);
     item.description = cleanText(general.Description ?? general.Comment);
 
     const location =
@@ -304,11 +307,50 @@ async function extractVideo(source: SourceFile): Promise<MediaItem> {
     item.duration ??= probe.duration;
   }
 
+  item.settings = videoSettings(item);
+  return item;
+}
+
+function videoSettings(item: MediaItem): string[] {
   const settings: string[] = [];
   if (item.codec) settings.push(item.codec);
   if (item.fps) settings.push(`${Math.round(item.fps * 100) / 100} i/s`);
-  item.settings = settings;
+  return settings;
+}
 
+/**
+ * Application Mac : élément construit à partir des informations lues par macOS. null si elles ne
+ * suffisent pas (vidéo sans dimensions) : la lecture dans la page prend alors le relais.
+ */
+export function fromNativeInfo(source: SourceFile, info: NativeMediaInfo): MediaItem | null {
+  const kind = detectKind(source.file.name, source.file.type);
+  if (kind !== 'image' && kind !== 'video') return null;
+  if (kind === 'video' && (!info.width || !info.height)) return null;
+  const item = baseItem(source, kind);
+  item.width = info.width;
+  item.height = info.height;
+  item.metadataCount = info.metadataCount;
+  const date = kind === 'image' ? parseExifDate(info.date) : parseVideoDate(info.date);
+  if (date) {
+    item.date = date;
+    item.hasCaptureDate = true;
+  }
+  item.make = cleanText(info.make);
+  item.model = cleanText(info.model);
+  item.lens = cleanText(info.lens);
+  item.description = cleanText(info.description);
+  if (isValidCoordinate(info.lat, info.lon)) {
+    item.lat = info.lat;
+    item.lon = info.lon;
+  }
+  if (kind === 'image') {
+    item.settings = describeCameraSettings({ FNumber: info.fNumber, ExposureTime: info.exposureTime, FocalLength: info.focalLength, ISO: info.iso });
+  } else {
+    item.duration = info.duration;
+    item.fps = info.fps;
+    item.codec = cleanText(info.codec);
+    item.settings = videoSettings(item);
+  }
   return item;
 }
 

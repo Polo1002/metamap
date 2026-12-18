@@ -98,6 +98,32 @@ export function nativeThumbnailUrl(path: string, size: number, version: number):
   return `${convertFileSrc(path, 'thumb')}?size=${Math.round(size)}&v=${Math.round(version)}`;
 }
 
+/** Préparation des vignettes à l'avance : où elle en est, et pourquoi elle attend. */
+export interface PreparationStatus {
+  done: number;
+  total: number;
+  /** « batterie », « économie d'énergie » ou « cache plein » ; null quand elle avance. */
+  paused: string | null;
+}
+
+/** Remplace la liste des vignettes à préparer : [chemin, taille demandée], dans l'ordre voulu. */
+export function prepareThumbnails(items: Array<[string, number]>): Promise<PreparationStatus> {
+  return invoke<PreparationStatus>('prepare_thumbnails', { items });
+}
+
+export function onThumbnailPreparation(handler: (status: PreparationStatus) => void): () => void {
+  let unlisten: (() => void) | null = null;
+  let stopped = false;
+  void listen<PreparationStatus>('thumbnails-preparation', (event) => handler(event.payload)).then((stop) => {
+    if (stopped) stop();
+    else unlisten = stop;
+  });
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
 /** Parcours de mesure (scripts/bench) : fichier du journal, ou null en usage normal. */
 export function benchOutput(): Promise<string | null> {
   return invoke<string | null>('bench_output');
@@ -216,6 +242,34 @@ export function onFoldersChanged(handler: (paths: string[]) => void): () => void
 /** Empreintes SHA-256 du contenu des fichiers (null : fichier illisible). */
 export function hashFiles(paths: string[]): Promise<Array<string | null>> {
   return invoke<Array<string | null>>('hash_files', { paths });
+}
+
+/** Informations lues par l'application (ImageIO pour les photos, structure MP4 / QuickTime pour les vidéos). */
+export interface NativeMediaInfo {
+  /** Dimensions affichées (orientation appliquée). */
+  width: number;
+  height: number;
+  /** Photo : « 2024:07:14 10:00:00 » (heure locale) ; vidéo : « 2024-07-14T10:00:00+0200 » ou « … UTC ». */
+  date?: string;
+  make?: string;
+  model?: string;
+  lens?: string;
+  description?: string;
+  lat?: number;
+  lon?: number;
+  fNumber?: number;
+  exposureTime?: number;
+  focalLength?: number;
+  iso?: number;
+  duration?: number;
+  fps?: number;
+  codec?: string;
+  metadataCount: number;
+}
+
+/** Plusieurs fichiers à la fois, dans l'ordre des chemins ; null : format à lire dans la page. */
+export function readMediaInfo(paths: string[]): Promise<Array<NativeMediaInfo | null>> {
+  return invoke<Array<NativeMediaInfo | null>>('read_media_info', { paths });
 }
 
 export type MenuCommand = 'add-folder' | 'refresh-folders' | 'tiles-larger' | 'tiles-smaller' | 'undo' | 'show-palette' | 'show-shortcuts';
