@@ -1,0 +1,50 @@
+name: Version web
+
+# Publie la version web sur GitHub Pages à chaque envoi sur main, à l'adresse
+# https://<compte>.github.io/<dépôt>/ (ici https://polo1002.github.io/metamap/).
+#
+# GitHub Pages n'est gratuit que pour un dépôt public : tant que le dépôt est privé, rien n'est
+# publié. Une fois le dépôt public, il faut choisir une seule fois Settings > Pages >
+# Build and deployment > Source : « GitHub Actions ».
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Une seule publication à la fois ; celle en cours va jusqu'au bout.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # La page est servie dans un sous-dossier qui porte le nom du dépôt.
+      - run: npx vite build --base "/${{ github.event.repository.name }}/"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

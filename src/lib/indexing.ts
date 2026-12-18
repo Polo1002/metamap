@@ -1,14 +1,24 @@
 import type { MediaItem, SourceFile } from '../types';
-import { extractMetadata } from './metadata';
+import { isDesktopApp, readMediaInfo } from '../platform/desktop';
+import { createBatchReader } from './batchReader';
+import { extractMetadata, fromNativeInfo } from './metadata';
 import { cacheKeyOf, fromRecord, toRecord, type CachedRecord } from './metadataCache';
 import { perfTimer } from './perf';
+import { createLimiter } from './utils';
 
 /**
  * Lecture des fichiers d'un dossier : métadonnées reprises de la bibliothèque déjà affichée (fichier
- * inchangé), du cache des sessions précédentes, ou lues dans le fichier. Quatre fichiers à la fois.
+ * inchangé), du cache des sessions précédentes, ou lues dans le fichier.
+ *
+ * Application Mac : macOS lit les fichiers par lots de NATIVE_BATCH, sur plusieurs cœurs (ImageIO,
+ * structure MP4 / QuickTime) ; la lecture dans la page (exifr, MediaInfo) ne sert plus que pour les
+ * formats qu'il ne reconnaît pas. Navigateur : lecture dans la page, quatre fichiers à la fois.
  */
 
 const INDEXING_CONCURRENCY = 4;
+const NATIVE_BATCH = 64;
+/** Deux lots en cours : macOS lit le suivant pendant que la page range le précédent. */
+const NATIVE_CONCURRENCY = NATIVE_BATCH * 2;
 
 export interface IndexResult {
   items: MediaItem[];
@@ -38,6 +48,19 @@ export async function indexSources(
   let done = 0;
   let cursor = 0;
 
+  const nativeReader = isDesktopApp ? createBatchReader(readMediaInfo, NATIVE_BATCH) : null;
+  // Lecture dans la page : quatre à la fois, même quand macOS en traite bien plus.
+  const inPage = createLimiter(INDEXING_CONCURRENCY);
+
+  const extract = async (source: SourceFile): Promise<{ item: MediaItem | null; method: string }> => {
+    if (nativeReader && source.file.path) {
+      const info = await nativeReader(source.file.path);
+      const item = info ? fromNativeInfo(source, info) : null;
+      if (item) return { item, method: 'macos' };
+    }
+    return { item: await inPage(() => extractMetadata(source)), method: 'page' };
+  };
+
   const worker = async () => {
     while (!options.signal.aborted) {
       const index = cursor++;
@@ -58,8 +81,8 @@ export async function indexSources(
             fromCache += 1;
           } else {
             const timer = perfTimer('extract');
-            const item = await extractMetadata(source);
-            timer({ kind: item?.kind ?? 'illisible', ext: source.file.name.split('.').pop()?.toLowerCase() });
+            const { item, method } = await extract(source);
+            timer({ kind: item?.kind ?? 'illisible', ext: source.file.name.split('.').pop()?.toLowerCase(), method });
             if (item) {
               items.push(item);
               options.fresh.push(toRecord(key, item));
@@ -78,6 +101,7 @@ export async function indexSources(
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(INDEXING_CONCURRENCY, sources.length) }, worker));
+  const concurrency = nativeReader ? NATIVE_CONCURRENCY : INDEXING_CONCURRENCY;
+  await Promise.all(Array.from({ length: Math.min(concurrency, sources.length) }, worker));
   return { items, failed, reused, fromCache, extracted };
 }

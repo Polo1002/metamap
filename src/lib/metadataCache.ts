@@ -11,7 +11,12 @@ const DB_NAME = 'metamap';
 const STORE = 'metadata';
 const DB_VERSION = 1;
 /** À augmenter quand la lecture des métadonnées change, pour relire les fichiers. */
-const RECORD_VERSION = 1;
+const RECORD_VERSION = 2;
+/**
+ * Version minimale acceptée par type : la version 2 lit la marque et le modèle des vidéos ; la
+ * lecture des photos n'a pas changé, inutile de les relire.
+ */
+const MIN_VERSION: Record<MediaItem['kind'], number> = { image: 1, video: 2 };
 
 export interface CachedRecord {
   key: string;
@@ -92,7 +97,7 @@ export function toRecord(key: string, item: MediaItem): CachedRecord {
 
 /** Élément reconstitué depuis le cache, ou null si le fichier a changé depuis. */
 export function fromRecord(record: CachedRecord | undefined, source: SourceFile): MediaItem | null {
-  if (!record || record.v !== RECORD_VERSION || record.size !== source.file.size || record.lastModified !== source.file.lastModified) {
+  if (!record || record.v < (MIN_VERSION[record.kind] ?? RECORD_VERSION) || record.size !== source.file.size || record.lastModified !== source.file.lastModified) {
     return null;
   }
   return {

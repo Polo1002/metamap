@@ -2,9 +2,21 @@ import type { MediaItem } from '../types';
 import { convertHeicToJpeg, decodeBitmap, readEmbeddedThumbnail } from './imageDecoding';
 import { isHeic } from './files';
 import { perfRecord } from './perf';
-import { CANCELLED, createTaskQueue } from './taskQueue';
+import { MAX_WIDTH, nativeThumbnailSize, TARGET_HEIGHT } from './thumbnailPlan';
+import { readStored, storeAvailable, storedKeys, writeStored } from './thumbnailStore';
+import { renderInWorker, type RenderedImage } from './thumbnailWorkers';
+import { CANCELLED, createTaskQueue, type QueuedTask } from './taskQueue';
 import { createLimiter } from './utils';
 import { isDesktopApp, nativeThumbnailUrl } from '../platform/desktop';
+
+/**
+ * Vignettes de la galerie et de la carte.
+ * - Application Mac : fabriquées par macOS et gardées sur le disque (thumbnails.rs).
+ * - Version web : gardées dans le navigateur d'une visite à l'autre (thumbnailStore) ; sinon
+ *   fabriquées par des fils hors de la page (thumbnailWorkers), ou par la page elle-même pour ce
+ *   que les fils ne savent pas lire (HEIC hors Safari, vidéos). Quand la page est calme, celles
+ *   qui manquent sont préparées en arrière-plan (prepareInBackground).
+ */
 
 export interface Thumbnail {
   url: string;
@@ -12,11 +24,10 @@ export interface Thumbnail {
   height: number;
 }
 
-/** Hauteur cible : rangées de 190 px affichées nettes sur écran haute densité. */
-const TARGET_HEIGHT = 400;
-const MAX_WIDTH = 1600;
 const CACHE_LIMIT = 2500;
 const VIDEO_TIMEOUT_MS = 10_000;
+/** Préparation en arrière-plan (web) : la page doit être restée calme pendant ce délai. */
+const QUIET_MS = 1500;
 
 // Décoder des dizaines de photos de 12 Mpx en même temps sature la mémoire : on limite. Quand une
 // place se libère, la vignette la plus proche de l'écran passe d'abord.
@@ -44,7 +55,7 @@ const keyOf = (item: MediaItem) => `${item.id}|${item.size}|${item.lastModified}
 
 /** Pour le journal de mesures : comment la vignette a été obtenue. */
 interface Attempt {
-  method?: 'macos' | 'macos-cache' | 'décodage' | 'heic' | 'intégrée' | 'vidéo';
+  method?: 'macos' | 'macos-cache' | 'gardée' | 'fil' | 'décodage' | 'heic' | 'intégrée' | 'vidéo';
   /** Temps passé côté macOS (lecture du cache ou fabrication). */
   serverMs?: number;
 }
@@ -64,7 +75,7 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
 }
 
-async function renderThumbnail(source: CanvasImageSource, sourceWidth: number, sourceHeight: number): Promise<Thumbnail | null> {
+async function renderThumbnail(source: CanvasImageSource, sourceWidth: number, sourceHeight: number): Promise<RenderedImage | null> {
   if (!sourceWidth || !sourceHeight) return null;
   let scale = Math.min(1, TARGET_HEIGHT / sourceHeight);
   if (sourceWidth * scale > MAX_WIDTH) scale = MAX_WIDTH / sourceWidth;
@@ -84,11 +95,16 @@ async function renderThumbnail(source: CanvasImageSource, sourceWidth: number, s
   const blob = await canvasToBlob(canvas);
   canvas.width = 0;
   canvas.height = 0;
-  if (!blob) return null;
-  return { url: URL.createObjectURL(blob), width, height };
+  return blob ? { blob, width, height } : null;
 }
 
-async function thumbnailFromBlob(blob: Blob, knownHeight: number): Promise<Thumbnail | null> {
+/** Un fil d'abord (hors de la page) ; s'il ne sait pas lire l'image, la page la décode elle-même. */
+async function thumbnailFromBlob(blob: Blob, knownHeight: number, attempt: Attempt): Promise<RenderedImage | null> {
+  const fromWorker = await renderInWorker(blob, knownHeight, TARGET_HEIGHT, MAX_WIDTH);
+  if (fromWorker) {
+    if (attempt.method === 'décodage') attempt.method = 'fil';
+    return fromWorker;
+  }
   const bitmap = await decodeBitmap(blob, knownHeight > TARGET_HEIGHT ? TARGET_HEIGHT : undefined);
   try {
     return await renderThumbnail(bitmap, bitmap.width, bitmap.height);
@@ -97,43 +113,34 @@ async function thumbnailFromBlob(blob: Blob, knownHeight: number): Promise<Thumb
   }
 }
 
-/** Côté le plus long demandé à macOS pour obtenir une vignette de TARGET_HEIGHT pixels de haut. */
-function nativeMaxPixelSize(item: MediaItem): number {
-  if (item.width > 0 && item.height > 0) {
-    const longest = Math.max(item.width, item.height);
-    return Math.min(MAX_WIDTH, Math.max(TARGET_HEIGHT, (TARGET_HEIGHT * longest) / item.height));
-  }
-  return 600;
-}
-
 /**
  * Application Mac : vignette fabriquée par macOS (ImageIO pour les photos, AVFoundation pour les
  * vidéos) et gardée sur le disque d'une session à l'autre.
  */
-async function nativeThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbnail | null> {
+async function nativeThumbnail(item: MediaItem, attempt: Attempt): Promise<RenderedImage | null> {
   if (!item.file.path) return null;
-  const response = await fetch(nativeThumbnailUrl(item.file.path, nativeMaxPixelSize(item), item.lastModified));
+  const response = await fetch(nativeThumbnailUrl(item.file.path, nativeThumbnailSize(item), item.lastModified));
   if (!response.ok) return null;
   attempt.method = response.headers.get('X-Source') === 'cache' ? 'macos-cache' : 'macos';
   attempt.serverMs = Number(response.headers.get('X-Elapsed-Ms')) || undefined;
   const blob = await response.blob();
   const width = Number(response.headers.get('X-Width')) || item.width;
   const height = Number(response.headers.get('X-Height')) || item.height;
-  return { url: URL.createObjectURL(blob), width, height };
+  return { blob, width, height };
 }
 
-async function imageThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbnail | null> {
+async function imageThumbnail(item: MediaItem, attempt: Attempt): Promise<RenderedImage | null> {
   const blob = await item.file.blob();
   try {
     attempt.method = 'décodage';
-    return await thumbnailFromBlob(blob, item.height);
+    return await thumbnailFromBlob(blob, item.height, attempt);
   } catch {
     // Format non lisible directement par le navigateur.
   }
   if (isHeic(item.name)) {
     try {
       attempt.method = 'heic';
-      return await thumbnailFromBlob(await convertHeicToJpeg(blob, 0.7), item.height);
+      return await thumbnailFromBlob(await convertHeicToJpeg(blob, 0.7), item.height, attempt);
     } catch {
       // On tente encore la miniature intégrée.
     }
@@ -142,7 +149,7 @@ async function imageThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbn
   if (embedded) {
     try {
       attempt.method = 'intégrée';
-      return await thumbnailFromBlob(embedded, 0);
+      return await thumbnailFromBlob(embedded, 0, attempt);
     } catch {
       return null;
     }
@@ -150,7 +157,7 @@ async function imageThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbn
   return null;
 }
 
-async function videoThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbnail | null> {
+async function videoThumbnail(item: MediaItem, attempt: Attempt): Promise<RenderedImage | null> {
   attempt.method = 'vidéo';
   // Dans l'application, la vidéo est lue directement sur le disque ; dans le navigateur, via une adresse provisoire.
   const directUrl = item.file.directUrl;
@@ -159,7 +166,7 @@ async function videoThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbn
     const video = document.createElement('video');
     let settled = false;
 
-    const finish = (thumbnail: Thumbnail | null) => {
+    const finish = (thumbnail: RenderedImage | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -188,7 +195,7 @@ async function videoThumbnail(item: MediaItem, attempt: Attempt): Promise<Thumbn
 }
 
 /** Application Mac : macOS d'abord ; s'il ne sait pas lire le fichier, décodage dans la page. */
-async function withNativeFirst(item: MediaItem, attempt: Attempt): Promise<Thumbnail | null> {
+async function withNativeFirst(item: MediaItem, attempt: Attempt): Promise<RenderedImage | null> {
   try {
     const native = await nativeThumbnail(item, attempt);
     if (native) return native;
@@ -196,6 +203,19 @@ async function withNativeFirst(item: MediaItem, attempt: Attempt): Promise<Thumb
     // On essaie le décodage dans la page.
   }
   return item.kind === 'video' ? runVideoFallback(() => videoThumbnail(item, attempt)) : imageThumbnail(item, attempt);
+}
+
+/** Fabrique la vignette, sans passer par les caches. */
+function generate(item: MediaItem, attempt: Attempt): Promise<RenderedImage | null> {
+  if (isDesktopApp) return withNativeFirst(item, attempt);
+  return item.kind === 'video' ? videoThumbnail(item, attempt) : imageThumbnail(item, attempt);
+}
+
+/** Version web : vignette fabriquée, puis gardée pour les visites suivantes. */
+async function generateAndStore(item: MediaItem, key: string, attempt: Attempt): Promise<RenderedImage | null> {
+  const rendered = await generate(item, attempt);
+  if (rendered) void writeStored(key, rendered);
+  return rendered;
 }
 
 /** Miniature déjà prête (sans calcul), ou undefined. */
@@ -218,11 +238,7 @@ function startRequest(item: MediaItem, key: string): Request {
       serverMs: attempt.serverMs,
     });
 
-  const work = isDesktopApp
-    ? () => withNativeFirst(item, attempt)
-    : item.kind === 'video'
-      ? () => videoThumbnail(item, attempt)
-      : () => imageThumbnail(item, attempt);
+  const work = isDesktopApp ? () => generate(item, attempt) : () => generateAndStore(item, key, attempt);
   const queue = !isDesktopApp && item.kind === 'video' ? videoQueue : imageQueue;
 
   const request: Request = {
@@ -236,26 +252,48 @@ function startRequest(item: MediaItem, key: string): Request {
     for (const candidate of request.priorities) best = Math.min(best, candidate());
     return best;
   };
-  const task = queue(() => {
-    started = performance.now();
-    return work();
-  }, priority);
+  // Version web : une vignette gardée se lit en quelques millisecondes ; elle n'attend pas dans la
+  // file derrière celles qu'il faut fabriquer.
+  let task: QueuedTask<RenderedImage | null> | null = null;
+  let abandoned = false;
+  const enqueue = () => {
+    task = queue(() => {
+      started = performance.now();
+      return work();
+    }, priority);
+    return task.promise;
+  };
+  const run = async (): Promise<RenderedImage | null | typeof CANCELLED> => {
+    if (isDesktopApp) return enqueue();
+    const stored = await readStored(key);
+    if (stored) {
+      started = performance.now();
+      attempt.method = 'gardée';
+      return stored;
+    }
+    return abandoned ? CANCELLED : enqueue();
+  };
 
   request.cancel = () => {
-    if (!task.cancel()) return;
+    if (task ? !task.cancel() : abandoned) return;
+    abandoned = true;
     // Annulée avant de commencer : rien n'est mémorisé, une prochaine demande repartira de zéro.
     started = performance.now();
     record('annulée', started);
     if (pending.get(key) === request) pending.delete(key);
   };
-  request.promise = task.promise
+  request.promise = run()
     .catch(() => null)
-    .then((thumbnail) => {
-      if (thumbnail === CANCELLED) return null;
-      record(thumbnail ? attempt.method : 'échec', performance.now());
+    .then((rendered) => {
+      if (rendered === CANCELLED) return null;
+      record(rendered ? attempt.method : 'échec', performance.now());
       if (pending.get(key) === request) pending.delete(key);
-      if (thumbnail) remember(key, thumbnail);
-      else failed.add(key);
+      if (!rendered) {
+        failed.add(key);
+        return null;
+      }
+      const thumbnail: Thumbnail = { url: URL.createObjectURL(rendered.blob), width: rendered.width, height: rendered.height };
+      remember(key, thumbnail);
       return thumbnail;
     });
   return request;
@@ -314,4 +352,74 @@ export function releaseThumbnails(items: Iterable<MediaItem>) {
     }
     failed.delete(key);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Version web : préparation en arrière-plan. Les vignettes qui manquent sont fabriquées une à une
+// et gardées dans le navigateur (pas en mémoire), seulement quand la page est calme : aucune
+// vignette demandée par l'écran, ni défilement, clic ou touche depuis QUIET_MS.
+// ---------------------------------------------------------------------------
+
+let backgroundRun = 0;
+let lastActivity = 0;
+let watchingActivity = false;
+
+function watchActivity() {
+  if (watchingActivity) return;
+  watchingActivity = true;
+  const mark = () => {
+    lastActivity = performance.now();
+  };
+  for (const type of ['scroll', 'wheel', 'pointerdown', 'keydown', 'touchstart']) {
+    window.addEventListener(type, mark, { capture: true, passive: true });
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function idle(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 1000 });
+    else setTimeout(resolve, 50);
+  });
+}
+
+async function waitForQuietPage(stillWanted: () => boolean) {
+  while (stillWanted()) {
+    const quietFor = performance.now() - lastActivity;
+    if (pending.size === 0 && quietFor >= QUIET_MS && document.visibilityState === 'visible') {
+      await idle();
+      if (pending.size === 0) return;
+    }
+    await sleep(pending.size > 0 ? 300 : Math.max(100, QUIET_MS - quietFor));
+  }
+}
+
+/**
+ * Version web : prépare et garde, dans l'ordre donné, les vignettes pas encore gardées. Un nouvel
+ * appel remplace la liste précédente ; une liste vide arrête la préparation.
+ */
+export function prepareInBackground(items: readonly MediaItem[]) {
+  if (isDesktopApp || !storeAvailable()) return;
+  const run = ++backgroundRun;
+  if (items.length === 0) return;
+  watchActivity();
+  const stillWanted = () => run === backgroundRun;
+  void (async () => {
+    const stored = await storedKeys();
+    for (const item of items) {
+      if (!stillWanted()) return;
+      const key = keyOf(item);
+      if (stored.has(key) || cache.has(key) || failed.has(key) || pending.has(key)) continue;
+      await waitForQuietPage(stillWanted);
+      if (!stillWanted()) return;
+      try {
+        const rendered = await generate(item, {});
+        if (rendered) await writeStored(key, rendered);
+      } catch {
+        // Fichier illisible : il sera signalé à l'affichage.
+      }
+      stored.add(key);
+    }
+  })();
 }

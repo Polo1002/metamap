@@ -2,6 +2,8 @@ import { ChevronDown, ChevronUp, Monitor, Moon, Sun } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { MapStyle, NavItemConfig, NavSection, Settings, ThemeMode } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
+import { usePreparationStatus } from '../hooks/useThumbnailPreparation';
+import { clearStore, storeAvailable, storeSummary } from '../lib/thumbnailStore';
 import { clearThumbnailCache, isDesktopApp, thumbnailCacheSize } from '../platform/desktop';
 import { TILE_LAYERS } from '../lib/mapTiles';
 import { DEFAULT_SETTINGS, LOCKED_VIEWS, NAV_LABELS, NAV_SECTION_LABELS } from '../lib/settings';
@@ -65,6 +67,67 @@ function ThumbnailCacheRow() {
       }
     />
   );
+}
+
+/** Version web : vignettes gardées dans ce navigateur d'une visite à l'autre. */
+function StoredThumbnailsRow() {
+  const [summary, setSummary] = useState<{ count: number; bytes: number | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    storeSummary()
+      .then((result) => {
+        if (!cancelled) setSummary(result);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const clear = async () => {
+    setBusy(true);
+    try {
+      await clearStore();
+      setSummary({ count: 0, bytes: null });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const detail =
+    summary === null
+      ? 'Calcul…'
+      : summary.count === 0
+        ? 'Aucune pour l’instant.'
+        : `${formatCount(summary.count, 'vignette gardée', 'vignettes gardées')}${summary.bytes ? `, ${formatBytes(summary.bytes)}` : ''}.`;
+  return (
+    <SettingRow
+      label="Vignettes gardées dans ce navigateur"
+      hint={`${detail} Elles s’affichent tout de suite à la visite suivante ; MetaMap prépare les autres quand la page est calme.`}
+      control={
+        <Button size="sm" disabled={busy || !summary?.count} onClick={() => void clear()}>
+          Effacer
+        </Button>
+      }
+    />
+  );
+}
+
+/** Application Mac : avancement de la préparation des vignettes à l'avance. */
+function PreparationRow() {
+  const status = usePreparationStatus();
+  let hint = 'Sur secteur, MetaMap prépare les vignettes de toute la bibliothèque en arrière-plan, pour un défilement immédiat.';
+  if (status && status.total > 0) {
+    const ready = `${status.done.toLocaleString('fr-FR')} sur ${formatCount(status.total, 'vignette prête', 'vignettes prêtes')}.`;
+    if (status.paused === 'batterie') hint = `${ready} En pause tant que le Mac est sur batterie.`;
+    else if (status.paused === "économie d'énergie") hint = `${ready} En pause en mode économie d’énergie.`;
+    else if (status.paused === 'cache plein') hint = `${ready} La place prévue pour les vignettes est remplie : les suivantes seront faites à l’affichage.`;
+    else if (status.done >= status.total) hint = 'Toutes les vignettes de la bibliothèque sont prêtes.';
+    else hint = `${ready} La préparation continue en arrière-plan, sans ralentir l’affichage.`;
+  }
+  return <SettingRow label="Préparation à l’avance" hint={hint} control={null} />;
 }
 
 export default function SettingsView({ settings, onChange, hiddenCount, onUnhideAll, libraryCount, onClearLibrary }: SettingsViewProps) {
@@ -216,6 +279,8 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
           />
         )}
         {isDesktopApp && <ThumbnailCacheRow />}
+        {isDesktopApp && <PreparationRow />}
+        {!isDesktopApp && storeAvailable() && <StoredThumbnailsRow />}
         <SettingRow
           label="Bibliothèque"
           hint={

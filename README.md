@@ -9,6 +9,13 @@ MetaMap existe en deux versions, qui partagent la même interface :
 
 Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateur.
 
+## Essayer MetaMap
+
+- **Dans le navigateur, sans rien installer** : <https://polo1002.github.io/metamap/>. Choisissez un dossier de photos : il est lu sur votre ordinateur, rien n'est envoyé.
+- **Sur Mac** (macOS 13 ou plus récent, Apple Silicon ou Intel) : téléchargez `MetaMap_…_universal.dmg` dans la [dernière publication](https://github.com/Polo1002/metamap/releases/latest), ouvrez-le et glissez MetaMap dans le dossier Applications. La première fois, macOS demande votre accord : voir [Première ouverture sur Mac](#première-ouverture-sur-mac).
+
+MetaMap est gratuite et open source, sous [licence MIT](LICENSE).
+
 ## Fonctionnalités
 
 - **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri). Taille des vignettes réglable (curseur, ⌘+ et ⌘−, pincement du pavé tactile). Le mois en cours reste affiché en haut pendant le défilement, chaque mois se sélectionne d'un clic, et une frise chronologique à droite permet de sauter d'une année ou d'un mois à l'autre. Seules les rangées proches de l'écran existent dans la page : défilement, tri et recherche restent instantanés avec des dizaines de milliers de photos. Les miniatures à l'écran passent en premier, celles qu'on a dépassées sont abandonnées.
@@ -58,6 +65,7 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 - Les **fonds de carte** viennent d'OpenStreetMap (seules les coordonnées des tuiles affichées sont demandées).
 - Le **nom de la ville** (liste des lieux, panneau d'informations) est trouvé sur l'ordinateur, sans connexion. Un nom plus précis (rue, quartier) est demandé au service Nominatim d'OpenStreetMap avec des coordonnées arrondies (environ 100 m), seulement à l'ouverture d'un lieu ; ce réglage se désactive dans Réglages > Carte.
 - Favoris, albums, corbeille, dossiers masqués et réglages sont enregistrés localement : dans le stockage du navigateur pour la version web, dans un fichier de l'application sur Mac. Les métadonnées déjà lues sont gardées pour accélérer les ouvertures suivantes.
+- **Version web** : les vignettes sont fabriquées hors de la page (Web Workers), sans saccade pendant le défilement, et gardées dans le navigateur d'une visite à l'autre (12 000 au plus, effaçables depuis les Réglages). Quand la page est calme, celles qui manquent sont préparées en arrière-plan.
 
 ## Application Mac
 
@@ -67,13 +75,29 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Données dans un fichier, avec sauvegardes** : favoris, albums, corbeille, dossiers et réglages sont enregistrés à chaque changement dans `~/Library/Application Support/com.polo1002.metamap/bibliotheque.json`, sans jamais laisser de fichier à moitié écrit. Avant le premier changement de chaque journée, l'état précédent est copié dans `sauvegardes/` (14 jours gardés) ; Réglages > Données permet de restaurer une copie, d'exporter ou d'importer une sauvegarde. Un fichier abîmé est mis de côté et la dernière copie lisible reprise. Au premier lancement de cette version, les données de l'ancien stockage y sont reprises (sans être effacées).
 - **Vraie Corbeille** : vider la corbeille de MetaMap met les fichiers dans la Corbeille du Mac, d'où on peut les récupérer depuis le Finder.
 - **Retouches enregistrées à côté de l'original**, sans jamais écraser un fichier existant.
+- **Lecture rapide** : les informations des photos (ImageIO) et des vidéos (structure MP4 / QuickTime lue en Rust) sont lues par l'application, sur plusieurs cœurs, 64 fichiers à la fois : 10 000 fichiers en 2,5 s au lieu de 9,5 s. La lecture dans la page (exifr, MediaInfo) ne sert plus que pour les autres formats (MKV, AVI, WebM…).
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
+- **Vignettes préparées à l'avance** : sur secteur, celles de toute la bibliothèque sont fabriquées en arrière-plan (vue affichée d'abord, puis de la plus récente à la plus ancienne), en basse priorité et seulement quand l'écran ne demande rien. Pause sur batterie, en mode économie d'énergie, et avant de dépasser la place prévue. L'avancement est affiché dans les Réglages.
 - **Photos HEIC affichées directement**, sans conversion.
 - **Afficher dans le Finder** et **Copier dans un dossier** remplacent le téléchargement.
 - Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), **Édition > Annuler** (⌘Z, qui défait la dernière action ou la saisie dans un champ), **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−) et **Aide > Palette de commandes** (⌘K) et **Raccourcis clavier**.
 - Glisser-déposer de dossiers depuis le Finder ; un dossier peut aussi être passé au lancement : `open -a MetaMap --args ~/Images/Vacances`.
 
 Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus.
+
+### Première ouverture sur Mac
+
+MetaMap est signée sur la machine qui la construit, mais pas enregistrée auprès d'Apple : l'enregistrement (certificat de développeur et notarisation) est payant, et MetaMap est gratuite. La première fois, macOS bloque donc son ouverture :
+
+1. Ouvrez MetaMap. Un message dit qu'Apple ne peut pas vérifier l'app : cliquez sur **Terminé** (pas sur « Placer dans la corbeille »).
+2. Ouvrez **Réglages Système > Confidentialité et sécurité**, descendez jusqu'à la partie « Sécurité » et cliquez sur **Ouvrir quand même** à côté de MetaMap.
+3. Confirmez avec votre mot de passe ou Touch ID, puis cliquez encore sur **Ouvrir quand même**.
+
+Ensuite, MetaMap s'ouvre normalement. Une nouvelle version téléchargée demandera de nouveau cet accord. Ceux qui préfèrent le Terminal peuvent retirer la marque « téléchargé d'Internet » à la place des étapes 1 à 3 :
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MetaMap.app
+```
 
 ### Construire l'application
 
@@ -84,7 +108,7 @@ npm install
 npm run app:build
 ```
 
-L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.app` : glissez-la dans le dossier Applications. Elle est signée localement mais pas notariée par Apple : sur un autre Mac, il faut l'ouvrir une première fois par clic droit, puis Ouvrir. La compilation occupe environ 2 Go dans `src-tauri/target`, que `cargo clean` (dans `src-tauri/`) libère.
+L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.app` : glissez-la dans le dossier Applications. Construite sur votre Mac, elle s'ouvre sans confirmation ; copiée sur un autre Mac, voir [Première ouverture sur Mac](#première-ouverture-sur-mac). La compilation occupe environ 2 Go dans `src-tauri/target`, que `cargo clean` (dans `src-tauri/`) libère.
 
 `npm run app` lance l'application en mode développement, avec rechargement automatique de l'interface.
 
@@ -118,11 +142,11 @@ L'application s'ouvre sur <http://localhost:3000>.
 | `npm run app` | Application Mac en mode développement |
 | `npm run app:build` | Construit l'application Mac |
 
-Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Cloudflare Pages, Netlify, GitHub Pages…) ou ouvert avec `npm run preview`.
+Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Cloudflare Pages, Netlify, GitHub Pages…) ou ouvert avec `npm run preview`. Pour le servir dans un sous-dossier, compilez avec ce sous-dossier : `npx vite build --base /metamap/`.
 
 ### Essai de bout en bout
 
-`e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape.
+`e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape, et `E2E_BASE=/metamap/` sert la page dans un sous-dossier, comme GitHub Pages (après `npx vite build --base /metamap/`).
 
 ### Mesurer les performances
 
@@ -150,6 +174,20 @@ Les fichiers de la bibliothèque d'essai sont des copies APFS de quelques modèl
 
 Le parcours (`src/bench/scenario.ts`) n'est chargé que sur demande : `?bench` dans l'adresse, ou la variable d'environnement `METAMAP_BENCH` pour l'application. Les mesures elles-mêmes (`src/lib/perf.ts`) sont toujours relevées en mémoire, à coût négligeable.
 
+## Publication
+
+Tout se fait avec les outils gratuits de GitHub.
+
+- **Version web** : à chaque envoi sur `main`, [`.github/workflows/pages.yml`](.github/workflows/pages.yml) la compile pour le sous-dossier `/metamap/` et la publie sur GitHub Pages. GitHub Pages n'est gratuit que pour un dépôt public ; il faut aussi choisir une fois Settings > Pages > Build and deployment > Source : « GitHub Actions ».
+- **Application Mac** : changez le numéro de version dans `package.json`, `src-tauri/tauri.conf.json` et `src-tauri/Cargo.toml` (puis `cargo check` dans `src-tauri/` pour mettre `Cargo.lock` à jour), envoyez ces changements sur `main`, puis l'étiquette de version :
+
+  ```bash
+  git tag v2.0.0
+  git push origin v2.0.0
+  ```
+
+  [`.github/workflows/release.yml`](.github/workflows/release.yml) construit alors l'application pour Apple Silicon et Intel, et prépare une publication en brouillon dans Releases, avec l'image disque et le texte de [`.github/release-notes.md`](.github/release-notes.md) suivi de la liste des changements. Relisez-la, puis publiez-la (Edit > Publish release). Les machines macOS de GitHub sont gratuites pour un dépôt public ; pour un dépôt privé, elles décomptent dix fois leur durée du quota gratuit mensuel.
+
 ## Architecture
 
 ```
@@ -158,6 +196,7 @@ src/
 ├── app/commands.tsx        Commandes de la palette (testées)
 ├── platform/desktop.ts     Fonctions propres à l'application Mac (dossiers, Corbeille, Finder, fichier de la bibliothèque…)
 ├── bench/scenario.ts       Parcours de mesure des performances (chargé sur demande)
+├── workers/thumbnail.worker.ts  Vignette d'une photo fabriquée hors de la page (web)
 ├── hooks/
 │   ├── useLibrary.ts       Bibliothèque : import en file d'attente, dossiers suivis en direct
 │   ├── library/            Favoris, corbeille, albums et lieux ajoutés (useCollections), pile d'annulation ⌘Z (useUndoStack)
@@ -166,6 +205,7 @@ src/
 │   ├── useItemActions.ts   Actions sur des éléments : albums, corbeille, export, copie
 │   ├── useAppShortcuts.ts  Raccourcis clavier et commandes de la barre de menus du Mac
 │   ├── useFolderDrop.ts    Dossiers déposés sur la fenêtre
+│   ├── useThumbnailPreparation.ts  Vignettes préparées à l'avance (Mac : macOS sur secteur ; web : page calme)
 │   ├── useTileDrag.ts      Glisser des vignettes vers la barre latérale (au pointeur)
 │   ├── useMarquee.ts       Sélection au rectangle, avec défilement près des bords
 │   ├── useDisplayUrl.ts    Image affichable en taille réelle (conversion HEIC)
@@ -174,10 +214,14 @@ src/
 ├── lib/
 │   ├── mediaFile.ts        Accès commun aux fichiers (navigateur ou disque du Mac)
 │   ├── metadataCache.ts    Métadonnées déjà lues, gardées d'une session à l'autre (IndexedDB)
-│   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly, deux analyses à la fois)
+│   ├── metadata.ts         Lecture EXIF (exifr) et vidéo (MediaInfo, WebAssembly), et éléments lus par macOS (testés)
 │   ├── metadataParsers.ts  Dates, coordonnées, orientation (fonctions pures, testées)
 │   ├── imageSize.ts        Dimensions lues dans l'en-tête (JPEG, PNG, GIF, WebP, HEIC)
-│   ├── thumbnails.ts       Miniatures : cache limité, file par ordre d'urgence, annulation
+│   ├── thumbnails.ts       Miniatures : cache limité, file par ordre d'urgence, annulation, préparation en arrière-plan (web)
+│   ├── thumbnailWorkers.ts Fils qui fabriquent les vignettes hors de la page (web)
+│   ├── thumbnailStore.ts   Vignettes gardées dans le navigateur entre deux visites (web)
+│   ├── thumbnailPlan.ts    Tailles des vignettes et ordre de préparation (testés)
+│   ├── batchReader.ts      Demandes regroupées en lots vers l'application (testé)
 │   ├── taskQueue.ts        File de tâches à priorité, avec annulation (testée)
 │   ├── galleryLayout.ts    Rangées de la galerie calculées d'avance (testées)
 │   ├── fullscreen.ts       Plein écran : fenêtre de l'application ou page du navigateur
@@ -187,7 +231,7 @@ src/
 │   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
 │   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
 │   ├── fingerprint.ts      Empreinte du contenu (Rust sur Mac, morceaux SHA-256 dans le navigateur)
-│   ├── indexing.ts         Lecture des fichiers d'un dossier (métadonnées, cache)
+│   ├── indexing.ts         Lecture des fichiers d'un dossier : par lots par macOS, sinon dans la page
 │   ├── linkedFolders.ts    Dossiers suivis : noms uniques, renommage (testé)
 │   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
@@ -213,7 +257,8 @@ src/
 src-tauri/                  Application Mac (Rust)
 ├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement, enregistrement d'un export, empreinte SHA-256
 ├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
-├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb:// et gardées sur le disque
+├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur
+├── src/media_info.rs       Informations des photos (ImageIO) et des vidéos (boîtes MP4 / QuickTime), plusieurs cœurs (testé)
 ├── src/library.rs          Fichier de la bibliothèque : écriture sûre, copie quotidienne, reprise, export et import (testé)
 ├── src/menu.rs             Barre de menus en français
 ├── src/bench.rs            Journal de mesures (actif seulement avec METAMAP_BENCH)
@@ -231,6 +276,17 @@ Les bibliothèques lourdes (conversion HEIC, analyse vidéo, carte, retouche) et
 curl -fLO https://download.geonames.org/export/dump/cities15000.zip && unzip cities15000.zip
 python3 -I scripts/places/build_cities.py cities15000.txt src/data/villes.tsv
 ```
+
+## Contribuer
+
+Les signalements de problèmes et les propositions de changements sont bienvenus, en français ou en anglais. Avant d'envoyer une modification, `npm run check` (types, lint, tests) et `npm run build && npm run e2e` doivent passer ; pour l'application Mac, `cargo fmt`, `cargo clippy --all-targets -- -D warnings` et `cargo test --lib` dans `src-tauri/`.
+
+## Licence
+
+MetaMap est distribuée sous [licence MIT](LICENSE) : vous pouvez l'utiliser, la modifier et la partager librement, en gardant la mention de licence.
+
+- La liste des villes vient de [GeoNames](https://www.geonames.org/) (licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+- Les fonds de carte et les noms de lieux précis viennent d'[OpenStreetMap](https://www.openstreetmap.org/copyright) (© les contributeurs d'OpenStreetMap, licence ODbL) ; la carte affiche cette mention.
 
 ## Historique
 

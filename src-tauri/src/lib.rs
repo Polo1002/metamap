@@ -6,6 +6,7 @@
 mod bench;
 mod files;
 mod library;
+mod media_info;
 mod menu;
 mod thumbnails;
 mod watch;
@@ -18,6 +19,7 @@ pub fn run() {
         .manage(files::AllowedRoots::default())
         .manage(library::Library::default())
         .manage(watch::Watcher::default())
+        .manage(thumbnails::Preparation::default())
         .register_asynchronous_uri_scheme_protocol("thumb", thumbnails::handle)
         .menu(menu::build)
         .on_menu_event(menu::handle)
@@ -38,6 +40,7 @@ pub fn run() {
             files::launch_paths,
             files::save_text_file,
             files::hash_files,
+            media_info::read_media_info,
             watch::watch_folders,
             library::library_load,
             library::library_set,
@@ -48,6 +51,7 @@ pub fn run() {
             library::library_import,
             thumbnails::thumbnail_cache_size,
             thumbnails::clear_thumbnail_cache,
+            thumbnails::prepare_thumbnails,
         ])
         .build(tauri::generate_context!())
         .expect("MetaMap n’a pas pu démarrer")
