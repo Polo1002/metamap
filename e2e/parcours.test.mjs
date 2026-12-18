@@ -5,7 +5,8 @@
 //   npm run build && npm run e2e
 //
 // Variables : E2E_BROWSER (chromium par défaut, ou webkit), E2E_CAPTURES (dossier où enregistrer
-// des captures d'écran de chaque étape).
+// des captures d'écran de chaque étape), E2E_BASE (sous-dossier où la page est servie, comme sur
+// GitHub Pages : compilez alors avec la même base, npx vite build --base /metamap/).
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -22,7 +23,8 @@ const piexif = require('piexifjs');
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 4180;
-const URL = `http://localhost:${PORT}/`;
+const BASE = process.env.E2E_BASE ?? '/';
+const URL = `http://localhost:${PORT}${BASE}`;
 const BROWSER = process.env.E2E_BROWSER ?? 'chromium';
 const CAPTURES = process.env.E2E_CAPTURES;
 
@@ -136,7 +138,7 @@ const toast = (text) => page.locator('[role="status"], [role="alert"]').filter({
 
 before(async () => {
   assert.ok(existsSync(join(ROOT, 'dist/index.html')), 'Compilez d’abord la version web : npm run build');
-  server = spawn(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(PORT), '--strictPort'], { cwd: ROOT, stdio: 'ignore' });
+  server = spawn(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(PORT), '--strictPort', '--base', BASE], { cwd: ROOT, stdio: 'ignore' });
   await waitForServer();
   browser = await playwright[BROWSER].launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, locale: 'fr-FR', timezoneId: 'Europe/Paris' });
