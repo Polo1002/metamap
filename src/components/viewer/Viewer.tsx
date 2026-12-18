@@ -50,6 +50,8 @@ interface ViewerProps {
   placeNames: boolean;
   /** Application Mac : une copie retouchée vient d'être enregistrée à côté de l'original. */
   onCopySaved?: (written: WrittenFile, original: MediaItem) => void;
+  /** Choisir ou corriger le lieu de l'élément affiché. */
+  onEditPlace?: (item: MediaItem) => void;
 }
 
 export default function Viewer(props: ViewerProps) {
@@ -140,6 +142,8 @@ export default function Viewer(props: ViewerProps) {
     if (editing) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTyping(event.target) || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Une fenêtre ouverte par-dessus (lieu, confirmation) garde le clavier pour elle.
+      if (document.querySelector('[role="dialog"]:not([data-viewer])')) return;
       switch (event.key) {
         case 'Escape':
           if (slideshow) stopSlideshow();
@@ -241,6 +245,7 @@ export default function Viewer(props: ViewerProps) {
       role="dialog"
       aria-modal="true"
       aria-label={`Aperçu de ${item.name}`}
+      data-viewer
       onPointerMove={slideshow ? () => setControlsVisible(true) : undefined}
     >
       <div className="relative min-w-0 flex-1">
@@ -412,7 +417,7 @@ export default function Viewer(props: ViewerProps) {
 
       {showInfo && !slideshow && (
         <div className="absolute inset-y-0 right-0 z-10 animate-slide-in-right shadow-2xl xl:relative xl:animate-none xl:shadow-none">
-          <InfoPanel item={item} mapStyle={props.mapStyle} placeNames={props.placeNames} onClose={() => setShowInfo(false)} />
+          <InfoPanel item={item} mapStyle={props.mapStyle} placeNames={props.placeNames} onClose={() => setShowInfo(false)} onEditPlace={props.inTrash ? undefined : props.onEditPlace} />
         </div>
       )}
 

@@ -1,10 +1,12 @@
 //! Accès aux fichiers du Mac : lecture des dossiers ouverts, lecture partielle des fichiers,
-//! Corbeille, enregistrement d'une copie retouchée et copie vers un autre dossier.
+//! Corbeille, enregistrement d'une copie retouchée, copie vers un autre dossier et empreinte du
+//! contenu (recherche des doublons).
 //!
 //! Par sécurité, l'interface ne peut lire ou modifier que des fichiers situés dans un dossier que
 //! l'utilisateur a lui-même ouvert (liste `AllowedRoots`).
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -405,6 +407,47 @@ pub async fn copy_files(
     Ok(CopyOutcome { copied, failed })
 }
 
+// ---------------------------------------------------------------------------
+// Empreinte du contenu (doublons)
+// ---------------------------------------------------------------------------
+
+/// Empreinte SHA-256 du contenu d'un fichier, en hexadécimal.
+fn hash_file(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Empreintes des fichiers, dans l'ordre demandé ; `None` pour un fichier illisible ou situé hors
+/// des dossiers ouverts.
+#[tauri::command]
+pub async fn hash_files(
+    roots: State<'_, AllowedRoots>,
+    paths: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let checked: Vec<Option<PathBuf>> = paths.iter().map(|path| roots.check(path).ok()).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        checked
+            .into_iter()
+            .map(|path| path.and_then(|path| hash_file(&path).ok()))
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Dossiers passés au lancement (`open -a MetaMap --args ~/Photos`).
 #[tauri::command]
 pub fn launch_paths() -> Vec<String> {
@@ -412,4 +455,59 @@ pub fn launch_paths() -> Vec<String> {
         .skip(1)
         .filter(|argument| !argument.starts_with('-') && Path::new(argument).is_dir())
         .collect()
+}
+
+/// Enregistre un texte (export CSV…) là où l'utilisateur le choisit. Renvoie le chemin, ou rien si
+/// l'on annule. Le fichier est choisi dans la fenêtre d'enregistrement du Mac : pas besoin qu'il soit
+/// dans un dossier ouvert.
+#[tauri::command]
+pub async fn save_text_file(
+    app: AppHandle,
+    title: String,
+    file_name: String,
+    filter_name: String,
+    extension: String,
+    contents: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title(title)
+        .set_file_name(file_name)
+        .add_filter(filter_name, &[extension.as_str()]);
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let Some(choice) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = choice.into_path().map_err(|error| error.to_string())?;
+    let partial = path.with_extension("metamap-partiel");
+    fs::write(&partial, contents.as_bytes())
+        .and_then(|()| fs::rename(&partial, &path))
+        .map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            format!("{} : {error}", path.display())
+        })?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_file_contents() {
+        let dir = std::env::temp_dir().join(format!("metamap-empreinte-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("abc.txt");
+        fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            hash_file(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

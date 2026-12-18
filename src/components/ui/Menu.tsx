@@ -51,7 +51,20 @@ export function Menu({ trigger, children, align = 'end', className }: MenuProps)
   );
 }
 
-export function MenuItem({ children, onSelect, icon, danger }: { children: ReactNode; onSelect: () => void; icon?: ReactNode; danger?: boolean }) {
+export function MenuItem({
+  children,
+  onSelect,
+  icon,
+  danger,
+  trailing,
+}: {
+  children: ReactNode;
+  onSelect: () => void;
+  icon?: ReactNode;
+  danger?: boolean;
+  /** Affiché à droite : raccourci, flèche d'un sous-menu. */
+  trailing?: ReactNode;
+}) {
   return (
     <button
       type="button"
@@ -63,7 +76,8 @@ export function MenuItem({ children, onSelect, icon, danger }: { children: React
       )}
     >
       {icon}
-      <span className="min-w-0 truncate">{children}</span>
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {trailing && <span className="ml-3 flex shrink-0 items-center text-sm text-faint">{trailing}</span>}
     </button>
   );
 }

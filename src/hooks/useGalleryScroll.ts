@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 /** Hauteur de l'en-tête de l'application (barre de recherche ou de sélection), au-dessus de la galerie. */
 export const APP_HEADER_HEIGHT = 65;
+/** Barre d'état en bas des vues de la galerie (32 px + 1 px de bordure). */
+export const STATUS_BAR_HEIGHT = 33;
 
 /** Premier ancêtre qui fait défiler son contenu (le panneau de la carte), sinon la fenêtre (null). */
 export function scrollParent(element: HTMLElement): HTMLElement | null {

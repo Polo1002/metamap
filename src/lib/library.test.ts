@@ -5,7 +5,7 @@ import { formatBytes, formatDuration } from './format';
 import { buildFolderTree, filterByView, groupItems, planFolderImport, planImport, qualityOf, searchItems, sortItems } from './library';
 import { fromBrowserFile, type MediaFile } from './mediaFile';
 import { isExcluded, isUnder } from './paths';
-import { normalizeNav } from './settings';
+import { DEFAULT_NAV, normalizeNav } from './settings';
 
 const LAST_MODIFIED = 1_700_000_000_000;
 
@@ -188,7 +188,9 @@ describe('réglages', () => {
     ]);
     expect(nav[0]).toEqual({ id: 'trash', section: 'bottom', visible: false });
     expect(nav[1]).toEqual({ id: 'all', section: 'main', visible: true });
-    expect(nav).toHaveLength(9);
+    // Les vues apparues depuis (Doublons…) sont ajoutées, visibles.
+    expect(nav).toHaveLength(DEFAULT_NAV.length);
+    expect(nav.find((item) => item.id === 'duplicates')).toEqual({ id: 'duplicates', section: 'bottom', visible: true });
   });
 });
 

@@ -17,8 +17,17 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 - **Carte des lieux** : épingles regroupées avec vignettes, liste des lieux par pays puis par ville (filtrable), photos d'un lieu ou de toute la zone affichée (elle suit la carte). Le nom de la ville est trouvé sans connexion parmi 31 700 villes (GeoNames) ; un nom plus précis peut être demandé à OpenStreetMap Nominatim (désactivable).
 - **Visionneuse** : bande de vignettes en bas, diaporama (4 secondes par photo, les vidéos jusqu'au bout), plein écran, zoom à la molette ou au pavé tactile sous le curseur, déplacement, mini-carte, navigation au clavier, panneau d'informations (date, appareil, objectif, réglages, cadence et codec des vidéos, dimensions, lieu, toutes les métadonnées).
 - **Retouche d'une copie** : recadrage (formats prédéfinis), rotation, luminosité, contraste, saturation ; la copie est enregistrée en JPEG avec les métadonnées de l'original (à côté de l'original dans l'application Mac, dans les téléchargements dans la version web). L'original n'est jamais modifié.
-- **Organisation** : favoris, albums, corbeille avec annulation, recherche sans accents sur plusieurs mots (nom, dossier, mois, appareil, réglages, format, dimensions), sélection multiple (Maj+clic pour une plage).
-- **Dossiers** : arborescence avec masquage des sous-dossiers ; rouvrir un dossier ne relit que les fichiers ajoutés ou modifiés.
+- **Organisation** : favoris, albums, corbeille, recherche sans accents sur plusieurs mots (nom, dossier, mois, appareil, réglages, format, dimensions), sélection multiple (Maj+clic pour une plage, ou rectangle tracé depuis un espace vide).
+- **Filtres rapides** au-dessus de la galerie : photos ou vidéos, favoris, avec ou sans lieu, appareil. Chaque filtre affiche son nombre d'éléments.
+- **Clic droit** sur une photo ou la sélection (ou `Maj`+`F10` au clavier) : ouvrir, favoris, ajouter à un album, afficher dans le Finder, copier, exporter les informations, corbeille.
+- **Glisser des photos** vers un album, « Nouvel album », les favoris ou la corbeille dans la barre latérale.
+- **Annuler partout (⌘Z)** : corbeille, restauration, favoris, albums (ajout, retrait, création, renommage, suppression), dossiers masqués ou retirés. Les 50 dernières actions se défont une à une.
+- **Palette de commandes (⌘K)** : aller à une vue ou un album, trier, changer le thème ou la taille des vignettes, exporter, ouvrir un fichier par son nom. `?` affiche l'aide des raccourcis.
+- **Export des informations** en CSV (tableur Excel ou Numbers en français) : nom, dossier, date, appareil, objectif, réglages, dimensions, durée, codec, coordonnées, ville, lieu ajouté à la main, taille, favori, albums.
+- **Lieu ajouté à la main** pour une photo sans GPS (appareil photo, scan) ou au GPS faux : sur la carte, par une ville de la liste hors ligne, ou comme une photo prise peu avant ou après (MetaMap la propose). Le lieu est gardé dans MetaMap, le fichier n'est pas modifié. Depuis le panneau d'informations ou le clic droit, pour une ou plusieurs photos.
+- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée deux fois, sous un autre nom ou dans un autre dossier). Seuls les fichiers de même taille sont comparés, par empreinte SHA-256. Une copie est gardée par groupe (le favori, l'original plutôt que « (1) », la moins enfouie) ; les autres partent à la corbeille en un clic.
+- **Barre d'état** : nombre d'éléments, photos et vidéos, poids total, et résumé de la sélection, des filtres ou de la recherche.
+- **Dossiers** : arborescence avec masquage des sous-dossiers ; rouvrir un dossier ne relit que les fichiers ajoutés ou modifiés. Dans l'application Mac, les dossiers sont **suivis en direct** : une photo ajoutée, renommée ou supprimée dans le Finder apparaît ou disparaît aussitôt.
 - **Pictogrammes de contrôle** : résolution (8K, moins de 4K), lieu manquant, métadonnées pauvres ; affichés au survol, ou en permanence (Réglages).
 - **Sauvegarde** : favoris, albums, corbeille et réglages s'exportent dans un fichier et s'importent (Réglages > Données) ; l'application Mac garde en plus une copie par jour.
 - Glisser-déposer de dossiers, thème clair, sombre ou automatique, navigation personnalisable, interface utilisable au clavier et sur mobile.
@@ -27,6 +36,9 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 
 | Touche | Action |
 | --- | --- |
+| `Ctrl`/`Cmd` + `K` | Palette de commandes |
+| `?` | Aide des raccourcis |
+| `Ctrl`/`Cmd` + `Z` | Annuler la dernière action (aussi dans la visionneuse) |
 | `/` | Rechercher |
 | `Ctrl`/`Cmd` + `A` | Tout sélectionner |
 | `Ctrl`/`Cmd` + `+` `-` | Agrandir ou réduire les vignettes |
@@ -37,6 +49,8 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 | `Suppr` | Mettre à la corbeille |
 | `+` `-` `0` | Zoomer, dézoomer, vue entière |
 | `Espace` | Mettre le diaporama en pause ou le reprendre |
+| Clic droit, `Maj` + `F10` | Actions sur la photo ou la sélection |
+| Glisser depuis un espace vide | Sélection au rectangle (`Maj` ou `Cmd` pour ajouter à la sélection) |
 
 ## Confidentialité
 
@@ -56,7 +70,7 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
 - **Photos HEIC affichées directement**, sans conversion.
 - **Afficher dans le Finder** et **Copier dans un dossier** remplacent le téléchargement.
-- Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), et **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−).
+- Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), **Édition > Annuler** (⌘Z, qui défait la dernière action ou la saisie dans un champ), **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−) et **Aide > Palette de commandes** (⌘K) et **Raccourcis clavier**.
 - Glisser-déposer de dossiers depuis le Finder ; un dossier peut aussi être passé au lancement : `open -a MetaMap --args ~/Images/Vacances`.
 
 Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus.
@@ -77,7 +91,7 @@ L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.ap
 ## Limites connues
 
 - **Version web** : un navigateur ne peut pas garder l'accès à un dossier, il faut le rouvrir à chaque session (favoris, albums, corbeille et métadonnées déjà lues sont retrouvés automatiquement, car ils sont liés au chemin des fichiers). Elle ne supprime ni ne modifie jamais de fichier : la corbeille et la suppression définitive masquent seulement les éléments (on peut tout réafficher dans les Réglages). La conversion HEIC hors Safari est lente.
-- **Application Mac** : les changements faits dans le Finder pendant que MetaMap est ouvert sont pris en compte au lancement suivant ou avec le bouton Actualiser de la page Dossiers.
+- **Application Mac** : un disque débranché puis rebranché pendant que MetaMap est ouvert n'est relu qu'avec le bouton Actualiser de la page Dossiers (ou au lancement suivant).
 - L'analyse des vidéos est plus lente que celle des photos.
 
 ## Démarrage
@@ -100,10 +114,15 @@ L'application s'ouvre sur <http://localhost:3000>.
 | `npm run lint` | ESLint |
 | `npm test` | Tests unitaires (Vitest) |
 | `npm run check` | Types, lint et tests |
+| `npm run e2e` | Essai de bout en bout de la version compilée dans un vrai navigateur (après `npm run build`) |
 | `npm run app` | Application Mac en mode développement |
 | `npm run app:build` | Construit l'application Mac |
 
 Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Cloudflare Pages, Netlify, GitHub Pages…) ou ouvert avec `npm run preview`.
+
+### Essai de bout en bout
+
+`e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape.
 
 ### Mesurer les performances
 
@@ -135,11 +154,20 @@ Le parcours (`src/bench/scenario.ts`) n'est chargé que sur demande : `?bench` d
 
 ```
 src/
-├── App.tsx                 Composition des vues, sélection, actions
+├── App.tsx                 Composition des vues
+├── app/commands.tsx        Commandes de la palette (testées)
 ├── platform/desktop.ts     Fonctions propres à l'application Mac (dossiers, Corbeille, Finder, fichier de la bibliothèque…)
 ├── bench/scenario.ts       Parcours de mesure des performances (chargé sur demande)
 ├── hooks/
-│   ├── useLibrary.ts       Bibliothèque : import en file d'attente, corbeille, favoris, albums
+│   ├── useLibrary.ts       Bibliothèque : import en file d'attente, dossiers suivis en direct
+│   ├── library/            Favoris, corbeille, albums et lieux ajoutés (useCollections), pile d'annulation ⌘Z (useUndoStack)
+│   ├── useViewData.ts      Éléments de la vue : filtres, recherche, tri, regroupement, nombres
+│   ├── useSelection.ts     Sélection (clic, Maj, mois, rectangle)
+│   ├── useItemActions.ts   Actions sur des éléments : albums, corbeille, export, copie
+│   ├── useAppShortcuts.ts  Raccourcis clavier et commandes de la barre de menus du Mac
+│   ├── useFolderDrop.ts    Dossiers déposés sur la fenêtre
+│   ├── useTileDrag.ts      Glisser des vignettes vers la barre latérale (au pointeur)
+│   ├── useMarquee.ts       Sélection au rectangle, avec défilement près des bords
 │   ├── useDisplayUrl.ts    Image affichable en taille réelle (conversion HEIC)
 │   ├── useInView.ts        Observateur de visibilité partagé par les vignettes
 │   └── useTheme.ts
@@ -154,6 +182,13 @@ src/
 │   ├── galleryLayout.ts    Rangées de la galerie calculées d'avance (testées)
 │   ├── fullscreen.ts       Plein écran : fenêtre de l'application ou page du navigateur
 │   ├── library.ts          Filtres, recherche, tri, regroupement, plan d'import (testés)
+│   ├── filters.ts          Filtres rapides et leurs nombres (testés)
+│   ├── exportCsv.ts        Export des informations en CSV (testé)
+│   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
+│   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
+│   ├── fingerprint.ts      Empreinte du contenu (Rust sur Mac, morceaux SHA-256 dans le navigateur)
+│   ├── indexing.ts         Lecture des fichiers d'un dossier (métadonnées, cache)
+│   ├── linkedFolders.ts    Dossiers suivis : noms uniques, renommage (testé)
 │   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
 │   ├── places.ts           Ville la plus proche hors ligne, lieux par pays et ville (testé)
@@ -163,12 +198,21 @@ src/
     ├── Gallery.tsx, PlacesView.tsx, FoldersView.tsx, SettingsView.tsx
     ├── PlacesList.tsx      Liste des lieux par pays et par ville
     ├── GalleryTimeline.tsx Frise chronologique pour sauter d'un mois à l'autre
+    ├── FilterChips.tsx     Filtres rapides au-dessus de la galerie
+    ├── ItemContextMenu.tsx Menu du clic droit
+    ├── GalleryPage.tsx     Page de galerie : filtres, actions de la vue, galerie
+    ├── PlaceDialog.tsx     Choisir le lieu d'une photo
+    ├── DuplicatesView.tsx  Page des doublons
+    ├── CommandPalette.tsx  Palette de commandes (⌘K)
+    ├── ShortcutsHelp.tsx   Aide des raccourcis (?)
+    ├── StatusBar.tsx       Barre d'état
     ├── settings/           Éléments des réglages, sauvegardes
     ├── viewer/             Visionneuse, bande de vignettes, diaporama, zoom, panneau d'infos, retouche
     └── ui/                 Boutons, fenêtres de dialogue, menus, notifications
 
 src-tauri/                  Application Mac (Rust)
-├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement
+├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement, enregistrement d'un export, empreinte SHA-256
+├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
 ├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb:// et gardées sur le disque
 ├── src/library.rs          Fichier de la bibliothèque : écriture sûre, copie quotidienne, reprise, export et import (testé)
 ├── src/menu.rs             Barre de menus en français

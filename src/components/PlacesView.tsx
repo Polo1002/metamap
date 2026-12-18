@@ -166,9 +166,11 @@ interface PlacesViewProps {
   placeNames: boolean;
   onOpen: (items: MediaItem[], item: MediaItem) => void;
   onToggleSelect: (item: MediaItem, gesture: SelectGesture, context: MediaItem[]) => void;
+  onContextMenu?: (item: MediaItem, point: { x: number; y: number }) => void;
+  onBeginDrag?: (item: MediaItem, event: PointerEvent) => void;
 }
 
-export default function PlacesView({ items, favorites, selection, badges, mapStyle, placeNames, onOpen, onToggleSelect }: PlacesViewProps) {
+export default function PlacesView({ items, favorites, selection, badges, mapStyle, placeNames, onOpen, onToggleSelect, onContextMenu, onBeginDrag }: PlacesViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const clusterRef = useRef<L.MarkerClusterGroup | null>(null);
@@ -377,6 +379,8 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
               rowHeight={120}
               onOpen={(item) => onOpen(panelItems, item)}
               onToggleSelect={(item, gesture) => onToggleSelect(item, gesture, panelItems)}
+              onContextMenu={onContextMenu}
+              onBeginDrag={onBeginDrag}
             />
           </div>
         </aside>

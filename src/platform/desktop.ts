@@ -194,7 +194,31 @@ export function onFileDrop(handler: (event: DropEvent) => void): () => void {
   };
 }
 
-export type MenuCommand = 'add-folder' | 'refresh-folders' | 'tiles-larger' | 'tiles-smaller';
+/** Suit en direct les dossiers donnés (remplace la liste précédente ; vide : arrête le suivi). */
+export function watchFolders(paths: string[]): Promise<void> {
+  return invoke('watch_folders', { paths, extensions: MEDIA_EXTENSIONS });
+}
+
+/** Dossiers suivis où des fichiers ont été ajoutés, modifiés, renommés ou supprimés (chemins réels). */
+export function onFoldersChanged(handler: (paths: string[]) => void): () => void {
+  let unlisten: (() => void) | null = null;
+  let stopped = false;
+  void listen<string[]>('folders-changed', (event) => handler(event.payload)).then((stop) => {
+    if (stopped) stop();
+    else unlisten = stop;
+  });
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
+/** Empreintes SHA-256 du contenu des fichiers (null : fichier illisible). */
+export function hashFiles(paths: string[]): Promise<Array<string | null>> {
+  return invoke<Array<string | null>>('hash_files', { paths });
+}
+
+export type MenuCommand = 'add-folder' | 'refresh-folders' | 'tiles-larger' | 'tiles-smaller' | 'undo' | 'show-palette' | 'show-shortcuts';
 
 /** Commandes de la barre de menus propres à MetaMap (Fichier > Ajouter un dossier…). */
 export function onMenuCommand(handler: (command: MenuCommand) => void): () => void {
@@ -233,4 +257,9 @@ export function onWindowResized(handler: () => void): () => void {
     disposed = true;
     unlisten?.();
   };
+}
+
+/** Enregistre un texte (export CSV…) là où l'utilisateur le choisit ; renvoie le chemin, ou null si l'on annule. */
+export function saveTextFile(options: { title: string; fileName: string; filterName: string; extension: string; contents: string }): Promise<string | null> {
+  return invoke<string | null>('save_text_file', options);
 }

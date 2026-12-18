@@ -22,3 +22,9 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npx vite build
+      # Parcours de la version web dans un vrai navigateur (Chromium sans fenêtre), sur une petite
+      # bibliothèque fabriquée par l'essai. Les fonds de carte ne sont pas téléchargés.
+      - name: Navigateur de l'essai de bout en bout
+        run: npx playwright-core install --with-deps chromium
+      - name: Essai de bout en bout
+        run: npm run e2e

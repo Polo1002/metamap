@@ -1,153 +1,53 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Album, ImportStatus, MediaItem, SourceFile } from '../types';
+import type { ImportStatus, MediaItem, SourceFile } from '../types';
 import { groupByRoot, isMediaSource } from '../lib/files';
 import { formatCount } from '../lib/format';
+import { indexSources } from '../lib/indexing';
 import { planFolderImport, planImport, sortItems, type ImportPlan } from '../lib/library';
+import { hidesDir, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
+import { applyManualPlaces } from '../lib/manualPlaces';
 import { extractMetadata } from '../lib/metadata';
-import { cacheKeyOf, deleteCached, fromRecord, readCachedUnder, syncCachedUnder, toRecord, type CachedRecord } from '../lib/metadataCache';
-import { basename, dirname, isUnder } from '../lib/paths';
+import { cacheKeyOf, deleteCached, readCachedUnder, syncCachedUnder, type CachedRecord } from '../lib/metadataCache';
+import { basename, isUnder } from '../lib/paths';
 import { isStringArray, usePersistentState, readStored } from '../lib/storage';
 import { afterNextPaint, perfRecord, perfTimer } from '../lib/perf';
 import { releaseThumbnails } from '../lib/thumbnails';
-import { createId } from '../lib/utils';
-import { isDesktopApp, launchPaths, moveToMacTrash, nativeFile, scanFolder, type ScanResult, type WrittenFile } from '../platform/desktop';
+import {
+  isDesktopApp,
+  launchPaths,
+  moveToMacTrash,
+  nativeFile,
+  onFoldersChanged,
+  scanFolder,
+  watchFolders,
+  type ScanResult,
+  type WrittenFile,
+} from '../platform/desktop';
 import type { ToastInput } from '../components/ui/Toaster';
+import { useCollections } from './library/useCollections';
+import { useUndoStack } from './library/useUndoStack';
 
-const INDEXING_CONCURRENCY = 4;
+export type { LinkedFolder } from '../lib/linkedFolders';
+
+/**
+ * La bibliothèque : les éléments lus dans les dossiers (import en file d'attente, dossiers suivis
+ * en direct sur Mac), les dossiers masqués, et ce que l'utilisateur range lui-même (favoris,
+ * corbeille, albums, lieux : voir `library/useCollections.ts`). Les actions se défont avec ⌘Z.
+ */
+
 const PROGRESS_INTERVAL_MS = 120;
 /** Nouveau dossier : premières photos affichées après ce délai, puis complétées à ce rythme pendant la lecture. */
 const FIRST_DISPLAY_MS = 400;
 const DISPLAY_INTERVAL_MS = 1000;
 
-/** Application Mac : dossier du disque mémorisé et rouvert à chaque lancement. */
-export interface LinkedFolder {
-  /** Chemin absolu réel. */
-  path: string;
-  /** Nom du dossier dans la bibliothèque (unique). */
-  label: string;
-}
-
 /**
- * add : ajouté par l'utilisateur ; restore : rouvert au lancement ; refresh : relu à la demande.
+ * add : ajouté par l'utilisateur ; restore : rouvert au lancement ; refresh : relu à la demande ;
+ * watch : relu parce que macOS a signalé un changement (suivi en direct, sans message).
  * Seuls les ajouts annoncent un dossier inchangé ; les relectures ne signalent que les changements.
  */
-type FolderMode = 'add' | 'restore' | 'refresh';
+type FolderMode = 'add' | 'restore' | 'refresh' | 'watch';
 
 type ImportRequest = { kind: 'files'; sources: SourceFile[] } | { kind: 'folder'; path: string; mode: FolderMode };
-
-interface IndexResult {
-  items: MediaItem[];
-  failed: number;
-  /** Repris de la bibliothèque déjà affichée, du cache des métadonnées, ou lus dans le fichier. */
-  reused: number;
-  fromCache: number;
-  extracted: number;
-}
-
-async function indexSources(
-  sources: SourceFile[],
-  options: {
-    signal: AbortSignal;
-    reuse: Map<string, MediaItem>;
-    cached: Map<string, CachedRecord>;
-    fresh: CachedRecord[];
-    /** Appelé après chaque fichier, avec les éléments déjà prêts (liste en cours de remplissage). */
-    onProgress: (done: number, items: readonly MediaItem[]) => void;
-  },
-): Promise<IndexResult> {
-  const items: MediaItem[] = [];
-  let failed = 0;
-  let reused = 0;
-  let fromCache = 0;
-  let extracted = 0;
-  let done = 0;
-  let cursor = 0;
-
-  const worker = async () => {
-    while (!options.signal.aborted) {
-      const index = cursor++;
-      if (index >= sources.length) return;
-      const source = sources[index];
-      const previous = options.reuse.get(source.path);
-      try {
-        if (previous && previous.size === source.file.size && previous.lastModified === source.file.lastModified) {
-          // Fichier inchangé depuis le dernier chargement : on garde ses métadonnées.
-          items.push({ ...previous, file: source.file });
-          reused += 1;
-        } else {
-          const key = cacheKeyOf(source);
-          const cached = fromRecord(options.cached.get(key), source);
-          if (cached) {
-            // Déjà lu lors d'une session précédente.
-            items.push(cached);
-            fromCache += 1;
-          } else {
-            const timer = perfTimer('extract');
-            const item = await extractMetadata(source);
-            timer({ kind: item?.kind ?? 'illisible', ext: source.file.name.split('.').pop()?.toLowerCase() });
-            if (item) {
-              items.push(item);
-              options.fresh.push(toRecord(key, item));
-              extracted += 1;
-            } else {
-              failed += 1;
-            }
-          }
-        }
-      } catch (error) {
-        console.warn(`Fichier ignoré : ${source.path}`, error);
-        failed += 1;
-      }
-      done += 1;
-      options.onProgress(done, items);
-    }
-  };
-
-  await Promise.all(Array.from({ length: Math.min(INDEXING_CONCURRENCY, sources.length) }, worker));
-  return { items, failed, reused, fromCache, extracted };
-}
-
-/**
- * Ouvrir un dossier le réaffiche s'il était masqué (lui ou un dossier parent), mais les sous-dossiers
- * masqués à l'intérieur le restent : c'est un choix de l'utilisateur, conservé d'une session à l'autre.
- */
-const hidesDir = (excludedDir: string, dir: string) => isUnder(dir, excludedDir);
-
-/** Remplace le début d'un identifiant (dossier renommé dans la bibliothèque). */
-function renamePrefix(id: string, from: string, to: string): string {
-  return isUnder(id, from) ? to + id.slice(from.length) : id;
-}
-
-/** Nom unique dans la bibliothèque : « Photos », sinon « Photos (Disque) », sinon « Photos (Disque) 2 »… */
-function uniqueLabel(name: string, path: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(name)) return name;
-  const parent = basename(dirname(path)) || 'disque';
-  const base = `${name} (${parent})`;
-  let label = base;
-  for (let index = 2; taken.has(label); index++) label = `${base} ${index}`;
-  return label;
-}
-
-function validateAlbums(value: unknown): Album[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value
-    .filter((album): album is Record<string, unknown> => typeof album === 'object' && album !== null)
-    .filter((album) => typeof album.id === 'string' && typeof album.name === 'string')
-    .map((album) => ({
-      id: album.id as string,
-      name: album.name as string,
-      mediaIds: isStringArray(album.mediaIds) ?? [],
-      createdAt: typeof album.createdAt === 'number' ? album.createdAt : undefined,
-    }));
-}
-
-function validateFolders(value: unknown): LinkedFolder[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter(
-    (folder): folder is LinkedFolder =>
-      typeof folder === 'object' && folder !== null && typeof folder.path === 'string' && typeof folder.label === 'string',
-  );
-}
 
 const loadIdList = (key: string) => () => readStored<string[]>(key, [], isStringArray);
 
@@ -160,17 +60,13 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   const itemsRef = useRef<MediaItem[]>([]);
   const [importStatus, setImportStatus] = useState<ImportStatus | null>(null);
 
-  const [favoriteList, setFavoriteList] = usePersistentState('favorites', loadIdList('favorites'));
-  const [trashList, setTrashList] = usePersistentState('trash', loadIdList('trash'));
-  const [hiddenList, setHiddenList] = usePersistentState('hidden', loadIdList('hidden'));
   const [excluded, setExcluded] = usePersistentState('excluded', loadIdList('excluded'));
-  const [albums, setAlbums] = usePersistentState<Album[]>('albums', () => readStored('albums', [], validateAlbums));
   const [folders, setFolders] = usePersistentState<LinkedFolder[]>('folders', () => readStored('folders', [], validateFolders));
   const [missingFolders, setMissingFolders] = useState<ReadonlySet<string>>(() => new Set());
-
-  const favorites = useMemo(() => new Set(favoriteList), [favoriteList]);
-  const trash = useMemo(() => new Set(trashList), [trashList]);
-  const hidden = useMemo(() => new Set(hiddenList), [hiddenList]);
+  const missingRef = useRef(missingFolders);
+  useEffect(() => {
+    missingRef.current = missingFolders;
+  }, [missingFolders]);
 
   // Valeurs courantes lues par les traitements asynchrones (import), sans dépendre d'un rendu.
   const notifyRef = useRef(notify);
@@ -185,6 +81,10 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   useEffect(() => {
     foldersRef.current = folders;
   }, [folders]);
+
+  const { record, undoEntry, undo, undoLabel } = useUndoStack();
+  const collections = useCollections({ record, undoEntry, notifyRef });
+  const { purgeIds } = collections;
 
   const updateItems = useCallback((update: (previous: MediaItem[]) => MediaItem[]) => {
     const next = update(itemsRef.current);
@@ -202,17 +102,14 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     });
   }, []);
 
-  /** Renomme un dossier dans tout ce qui est mémorisé (favoris, corbeille, albums…). */
+  /** Renomme un dossier dans tout ce qui est mémorisé (favoris, corbeille, albums, dossiers masqués…). */
+  const { renameIds: renameCollectionIds } = collections;
   const renameIds = useCallback(
     (from: string, to: string) => {
-      const rename = (list: string[]) => list.map((id) => renamePrefix(id, from, to));
-      setFavoriteList(rename);
-      setTrashList(rename);
-      setHiddenList(rename);
-      setExcluded(rename);
-      setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: rename(album.mediaIds) })));
+      renameCollectionIds(from, to);
+      setExcluded((previous) => previous.map((id) => renamePrefix(id, from, to)));
     },
-    [setAlbums, setExcluded, setFavoriteList, setHiddenList, setTrashList],
+    [renameCollectionIds, setExcluded],
   );
 
   // -------------------------------------------------------------------------
@@ -357,7 +254,8 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   const processFolder = useCallback(
     async (path: string, mode: FolderMode) => {
       const linked = foldersRef.current.find((folder) => folder.path === path);
-      setImportStatus({ folder: linked?.label ?? basename(path), current: 0, total: 0, queued: queueRef.current.length });
+      // Suivi en direct : la progression n'apparaît que s'il y a des fichiers à lire.
+      if (mode !== 'watch') setImportStatus({ folder: linked?.label ?? basename(path), current: 0, total: 0, queued: queueRef.current.length });
 
       let scan: ScanResult;
       try {
@@ -366,6 +264,8 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         scanTimer({ files: scan.files.length });
       } catch (error) {
         console.warn(error);
+        // Suivi en direct : un dossier qui disparaît (disque éjecté, dossier renommé) n'est signalé qu'une fois.
+        if (mode === 'watch' && linked && missingRef.current.has(linked.path)) return;
         if (/n’est pas un dossier/.test(String(error))) {
           notifyRef.current({ tone: 'info', title: `« ${basename(path)} » n’est pas un dossier`, description: 'Déposez ou choisissez le dossier qui contient vos photos et vidéos.' });
         } else if (linked) {
@@ -428,6 +328,9 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         setFolders((previous) => [...previous.filter((folder) => !absorbed.some((entry) => entry.path === folder.path)), { path: root, label }]);
       }
       if (mode === 'add' || (mode === 'refresh' && plan.status === 'changed')) announce(plan, result);
+      else if (result.failed > 0 && mode === 'watch') {
+        notifyRef.current({ tone: 'info', title: `${formatCount(result.failed, 'fichier illisible ignoré', 'fichiers illisibles ignorés')} dans « ${basename(plan.dir)} »` });
+      }
     },
     [announce, handleUnchanged, indexPlan, renameIds, setFolders, setMissing],
   );
@@ -449,11 +352,19 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     } finally {
       runningRef.current = false;
       setImportStatus(null);
+      // Les dossiers lus sont désormais ouverts dans l'application : on peut les suivre.
+      syncWatchRef.current();
     }
   }, [processFiles, processFolder]);
 
   const enqueue = useCallback(
     (requests: ImportRequest[], announceQueued: boolean) => {
+      // Un dossier déjà en attente de relecture n'est pas ajouté une seconde fois.
+      const waiting = (request: ImportRequest) =>
+        request.kind === 'folder' &&
+        request.mode !== 'add' &&
+        queueRef.current.some((queued) => queued.kind === 'folder' && queued.path === request.path && queued.mode !== 'add');
+      requests = requests.filter((request) => !waiting(request));
       if (requests.length === 0) return;
       queueRef.current.push(...requests);
       if (runningRef.current) {
@@ -511,6 +422,30 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     });
   }, [importFolders]);
 
+  // Application Mac : suivi en direct des dossiers (fichiers ajoutés, modifiés ou supprimés dans le Finder).
+  const syncWatchRef = useRef(() => {});
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    syncWatchRef.current = () => {
+      void watchFolders(foldersRef.current.filter((folder) => !missingRef.current.has(folder.path)).map((folder) => folder.path)).catch((error: unknown) =>
+        console.warn('Suivi des dossiers indisponible', error),
+      );
+    };
+    // Dossiers retirés ou oubliés : le suivi s'arrête pour eux (les ajouts sont suivis après leur lecture).
+    if (!runningRef.current) syncWatchRef.current();
+  }, [folders, missingFolders]);
+
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    return onFoldersChanged((paths) => {
+      const known = new Set(foldersRef.current.map((folder) => folder.path));
+      importFolders(
+        paths.filter((path) => known.has(path)),
+        'watch',
+      );
+    });
+  }, [importFolders]);
+
   const cancelImport = useCallback(() => {
     queueRef.current = [];
     abortRef.current?.abort();
@@ -526,20 +461,18 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       const unlinked = foldersRef.current.find((folder) => folder.label === root);
       updateItems((previous) => previous.filter((item) => item.root !== root));
       if (unlinked) setFolders((previous) => previous.filter((folder) => folder.path !== unlinked.path));
+      const entry = record(`Retrait du dossier « ${root} »`, () => {
+        updateItems((previous) => sortItems([...previous.filter((item) => item.root !== root), ...removed], 'date-desc'));
+        if (unlinked) setFolders((previous) => [...previous.filter((folder) => folder.path !== unlinked.path), unlinked]);
+      });
       notifyRef.current({
         tone: 'info',
         title: `« ${root} » retiré de la bibliothèque`,
         description: isDesktopApp ? 'Les fichiers restent sur votre Mac.' : 'Les fichiers restent sur votre ordinateur.',
-        action: {
-          label: 'Annuler',
-          onClick: () => {
-            updateItems((previous) => sortItems([...previous.filter((item) => item.root !== root), ...removed], 'date-desc'));
-            if (unlinked) setFolders((previous) => [...previous.filter((folder) => folder.path !== unlinked.path), unlinked]);
-          },
-        },
+        action: { label: 'Annuler', onClick: () => undoEntry(entry) },
       });
     },
-    [setFolders, updateItems],
+    [record, setFolders, undoEntry, updateItems],
   );
 
   /** Dossier suivi mais introuvable (disque débranché) : ne plus le rouvrir. */
@@ -560,12 +493,14 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
   const setFolderExcluded = useCallback(
     (dir: string, value: boolean) => {
+      const before = excludedRef.current;
+      record(value ? `Masquage du dossier « ${dir} »` : `Réaffichage du dossier « ${dir} »`, () => setExcluded(before));
       setExcluded((previous) => {
         const withoutOverlaps = previous.filter((entry) => !isUnder(entry, dir));
         return value ? [...withoutOverlaps, dir] : previous.filter((entry) => entry !== dir);
       });
     },
-    [setExcluded],
+    [record, setExcluded],
   );
 
   /** Ajoute un fichier que l'application vient d'écrire (copie retouchée) à côté de `neighbour`. */
@@ -581,39 +516,8 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   );
 
   // -------------------------------------------------------------------------
-  // Corbeille et éléments masqués
+  // Corbeille du Mac
   // -------------------------------------------------------------------------
-
-  const restore = useCallback(
-    (ids: string[]) => {
-      const set = new Set(ids);
-      setTrashList((previous) => previous.filter((id) => !set.has(id)));
-    },
-    [setTrashList],
-  );
-
-  const moveToTrash = useCallback(
-    (ids: string[]) => {
-      if (ids.length === 0) return;
-      setTrashList((previous) => Array.from(new Set([...previous, ...ids])));
-      notifyRef.current({
-        tone: 'info',
-        title: `${formatCount(ids.length, 'élément placé', 'éléments placés')} dans la corbeille`,
-        action: { label: 'Annuler', onClick: () => restore(ids) },
-      });
-    },
-    [restore, setTrashList],
-  );
-
-  /** Version web : on ne peut pas supprimer de fichier, on les masque pour de bon. */
-  const hidePermanently = useCallback(
-    (ids: string[]) => {
-      const set = new Set(ids);
-      setHiddenList((previous) => Array.from(new Set([...previous, ...ids])));
-      setTrashList((previous) => previous.filter((id) => !set.has(id)));
-    },
-    [setHiddenList, setTrashList],
-  );
 
   /**
    * Application Mac : met les fichiers dans la Corbeille du Mac (récupérables depuis le Finder) et
@@ -630,82 +534,24 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
       releaseThumbnails(done);
       updateItems((previous) => previous.filter((item) => !doneIds.has(item.id)));
-      const purge = (list: string[]) => list.filter((id) => !doneIds.has(id));
-      setTrashList(purge);
-      setFavoriteList(purge);
-      setHiddenList(purge);
-      setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: purge(album.mediaIds) })));
+      purgeIds(doneIds);
       void deleteCached(done.map((item) => item.file.path!));
       return { done: done.length, failed: failedPaths.size };
     },
-    [setAlbums, setFavoriteList, setHiddenList, setTrashList, updateItems],
+    [purgeIds, updateItems],
   );
 
-  const unhideAll = useCallback(() => setHiddenList([]), [setHiddenList]);
-
-  // -------------------------------------------------------------------------
-  // Favoris
-  // -------------------------------------------------------------------------
-
-  const toggleFavorite = useCallback(
-    (id: string) => setFavoriteList((previous) => (previous.includes(id) ? previous.filter((entry) => entry !== id) : [...previous, id])),
-    [setFavoriteList],
-  );
-
-  const setFavorite = useCallback(
-    (ids: string[], value: boolean) => {
-      const set = new Set(ids);
-      setFavoriteList((previous) => (value ? Array.from(new Set([...previous, ...ids])) : previous.filter((id) => !set.has(id))));
-    },
-    [setFavoriteList],
-  );
-
-  // -------------------------------------------------------------------------
-  // Albums
-  // -------------------------------------------------------------------------
-
-  const createAlbum = useCallback(
-    (name: string, mediaIds: string[] = []): Album => {
-      const album: Album = { id: createId(), name: name.trim(), mediaIds: Array.from(new Set(mediaIds)), createdAt: Date.now() };
-      setAlbums((previous) => [...previous, album]);
-      return album;
-    },
-    [setAlbums],
-  );
-
-  const renameAlbum = useCallback(
-    (id: string, name: string) => setAlbums((previous) => previous.map((album) => (album.id === id ? { ...album, name: name.trim() } : album))),
-    [setAlbums],
-  );
-
-  const deleteAlbum = useCallback((id: string) => setAlbums((previous) => previous.filter((album) => album.id !== id)), [setAlbums]);
-
-  const addToAlbum = useCallback(
-    (albumId: string, ids: string[]) =>
-      setAlbums((previous) =>
-        previous.map((album) => (album.id === albumId ? { ...album, mediaIds: Array.from(new Set([...album.mediaIds, ...ids])) } : album)),
-      ),
-    [setAlbums],
-  );
-
-  const removeFromAlbum = useCallback(
-    (albumId: string, ids: string[]) => {
-      const set = new Set(ids);
-      setAlbums((previous) =>
-        previous.map((album) => (album.id === albumId ? { ...album, mediaIds: album.mediaIds.filter((id) => !set.has(id)) } : album)),
-      );
-    },
-    [setAlbums],
-  );
+  // Les lieux ajoutés à la main l'emportent sur le GPS des fichiers.
+  const placedItems = useMemo(() => applyManualPlaces(items, collections.manualPlaces), [items, collections.manualPlaces]);
 
   return {
-    items,
+    items: placedItems,
     importStatus,
-    favorites,
-    trash,
-    hidden,
+    favorites: collections.favorites,
+    trash: collections.trash,
+    hidden: collections.hidden,
     excluded,
-    albums,
+    albums: collections.albums,
     folders,
     missingFolders,
     importSources,
@@ -717,18 +563,21 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     clearLibrary,
     setFolderExcluded,
     addWrittenFile,
-    moveToTrash,
-    restore,
-    hidePermanently,
+    moveToTrash: collections.moveToTrash,
+    restore: collections.restore,
+    hidePermanently: collections.hidePermanently,
     sendToMacTrash,
-    unhideAll,
-    toggleFavorite,
-    setFavorite,
-    createAlbum,
-    renameAlbum,
-    deleteAlbum,
-    addToAlbum,
-    removeFromAlbum,
+    unhideAll: collections.unhideAll,
+    toggleFavorite: collections.toggleFavorite,
+    setFavorite: collections.setFavorite,
+    createAlbum: collections.createAlbum,
+    renameAlbum: collections.renameAlbum,
+    deleteAlbum: collections.deleteAlbum,
+    addToAlbum: collections.addToAlbum,
+    removeFromAlbum: collections.removeFromAlbum,
+    setManualPlace: collections.setManualPlace,
+    undo,
+    undoLabel,
   };
 }
 
