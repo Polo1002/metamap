@@ -18,7 +18,7 @@ const SHOW_SHORTCUTS: &str = "show-shortcuts";
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let about = AboutMetadataBuilder::new()
         .version(Some(app.package_info().version.to_string()))
-        .copyright(Some("© 2026 Paul Lahbabi"))
+        .copyright(Some("© 2026 Polo1002"))
         .comments(Some("Galerie photo et vidéo locale, avec carte des lieux."))
         .build();
 

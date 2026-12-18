@@ -2,7 +2,7 @@
 name = "metamap"
 version = "2.0.0"
 description = "MetaMap : galerie photo et vidéo locale, avec carte des lieux et métadonnées"
-authors = ["Paul Lahbabi"]
+authors = ["Polo1002"]
 license = "MIT"
 edition = "2024"
 rust-version = "1.92"
