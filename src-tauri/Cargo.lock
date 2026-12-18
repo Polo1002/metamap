@@ -1851,6 +1851,7 @@ dependencies = [
 name = "metamap"
 version = "2.0.0"
 dependencies = [
+ "dispatch2",
  "objc2",
  "objc2-av-foundation",
  "objc2-core-foundation",
@@ -1861,6 +1862,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

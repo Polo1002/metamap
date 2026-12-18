@@ -1,80 +1,47 @@
-import { FolderOpen, Images, Loader2, MoreHorizontal, Pencil, SearchX, Trash2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { CoreViewId, MediaItem, ViewId } from './types';
+import { buildPaletteCommands } from './app/commands';
+import { useAppShortcuts } from './hooks/useAppShortcuts';
+import { useFolderDrop } from './hooks/useFolderDrop';
+import { useItemActions } from './hooks/useItemActions';
 import { useLibrary } from './hooks/useLibrary';
+import { useMarquee } from './hooks/useMarquee';
+import { useSelection } from './hooks/useSelection';
+import { useTileDrag } from './hooks/useTileDrag';
 import { useTheme } from './hooks/useTheme';
-import { fromDataTransfer, fromFileList } from './lib/files';
+import { useViewData } from './hooks/useViewData';
+import { fromFileList } from './lib/files';
+import { hasFilters, NO_FILTERS, type QuickFilters } from './lib/filters';
 import { formatBytes, formatCount } from './lib/format';
-import { filterByView, groupItems, searchItems, sortItems } from './lib/library';
-import { isExcluded } from './lib/paths';
-import { clampTileSize, loadSettings, NAV_LABELS, TILE_SIZES } from './lib/settings';
+import { clampTileSize, loadSettings, NAV_LABELS } from './lib/settings';
 import { onStorageError, takeStartupNotices, usePersistentState } from './lib/storage';
-import { cn, downloadFiles, isTyping } from './lib/utils';
-import { copyFilesToFolder, isDesktopApp, onFileDrop, onMenuCommand, pickFolders, revealInFinder } from './platform/desktop';
-import { DropOverlay, EmptyView, Welcome } from './components/EmptyStates';
+import { isDesktopApp, pickFolders, revealInFinder } from './platform/desktop';
+import { CommandPalette, type Command } from './components/CommandPalette';
+import { DragGhost } from './components/DragGhost';
+import { DropOverlay } from './components/EmptyStates';
+import { ViewerFallback, ViewFallback } from './components/Fallbacks';
 import FoldersView from './components/FoldersView';
-import Gallery, { type SelectGesture } from './components/Gallery';
+import { GalleryPage } from './components/GalleryPage';
+import { ItemContextMenu, type ContextTarget } from './components/ItemContextMenu';
 import SelectionBar from './components/SelectionBar';
 import SettingsView from './components/SettingsView';
+import { ShortcutsHelp } from './components/ShortcutsHelp';
 import Sidebar from './components/Sidebar';
-import { TileSizeControl } from './components/TileSizeControl';
-import TopBar, { FolderPicker } from './components/TopBar';
-import { Button } from './components/ui/Button';
+import { MOD, StatusBar } from './components/StatusBar';
+import TopBar, { FolderPicker, SEARCH_INPUT_ID } from './components/TopBar';
 import { useDialogs } from './components/ui/Dialog';
-import { Menu, MenuItem } from './components/ui/Menu';
 import { useToast } from './components/ui/Toaster';
 import Viewer from './components/viewer/Viewer';
 
 const PlacesView = lazy(() => import('./components/PlacesView'));
-
-const GALLERY_VIEWS = new Set<CoreViewId>(['all', 'recent', 'favorites', 'screenshots', 'photos', 'videos', 'trash']);
-const MAX_DOWNLOADS = 50;
-
-const EMPTY_MESSAGES: Partial<Record<CoreViewId, { title: string; text: string }>> = {
-  all: { title: 'Aucun élément affiché', text: 'Tous les dossiers sont masqués. Réaffichez-les depuis la page Dossiers.' },
-  favorites: { title: 'Aucun favori', text: 'Ouvrez une photo et touchez l’étoile, ou appuyez sur F, pour la retrouver ici.' },
-  recent: { title: 'Rien ces 30 derniers jours', text: 'Les photos et vidéos prises au cours du dernier mois apparaissent ici.' },
-  screenshots: { title: 'Aucune capture d’écran', text: 'Les fichiers dont le nom contient « Screenshot » ou « Capture d’écran » apparaissent ici.' },
-  photos: { title: 'Aucune photo', text: 'Les dossiers chargés ne contiennent que des vidéos.' },
-  videos: { title: 'Aucune vidéo', text: 'Les dossiers chargés ne contiennent que des photos.' },
-  trash: isDesktopApp
-    ? { title: 'La corbeille est vide', text: 'Les éléments mis à la corbeille restent sur le disque tant que vous ne la videz pas ; ils vont alors dans la Corbeille du Mac.' }
-    : { title: 'La corbeille est vide', text: 'Les éléments mis à la corbeille sont simplement masqués : vos fichiers ne sont jamais supprimés du disque.' },
-};
-
-function ViewFallback({ error, resetErrorBoundary }: { error: unknown; resetErrorBoundary: () => void }) {
-  return (
-    <EmptyView
-      title="Cette page n’a pas pu s’afficher"
-      action={
-        <Button variant="primary" onClick={resetErrorBoundary}>
-          Réessayer
-        </Button>
-      }
-    >
-      {error instanceof Error ? error.message : 'Erreur inconnue.'}
-    </EmptyView>
-  );
-}
-
-function ViewerFallback({ resetErrorBoundary }: { error: unknown; resetErrorBoundary: () => void }) {
-  return (
-    <div role="alertdialog" className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-4 bg-[#0d100f] p-6 text-center text-white">
-      <p className="font-display text-2xl font-semibold tracking-tight">Cet élément n’a pas pu s’afficher</p>
-      <p className="max-w-md text-white/65">
-        Le fichier est peut-être endommagé ou dans un format que {isDesktopApp ? 'MetaMap' : 'le navigateur'} ne lit pas.
-      </p>
-      <Button variant="primary" onClick={resetErrorBoundary}>
-        Revenir à la galerie
-      </Button>
-    </div>
-  );
-}
+const PlaceDialog = lazy(() => import('./components/PlaceDialog'));
+const DuplicatesView = lazy(() => import('./components/DuplicatesView'));
 
 export default function App() {
   const notify = useToast();
-  const { confirm, prompt } = useDialogs();
+  const dialogs = useDialogs();
   const library = useLibrary(notify);
   const [settings, setSettings] = usePersistentState('settings', loadSettings);
   useTheme(settings.theme);
@@ -94,20 +61,39 @@ export default function App() {
   const [requestedView, setViewState] = useState<ViewId>('all');
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
+  const [filters, setFilters] = useState<QuickFilters>(NO_FILTERS);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [selection, setSelection] = useState<Set<string> | null>(null);
-  const lastSelectedRef = useRef<string | null>(null);
+  const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
+  /** Éléments dont on choisit le lieu (fenêtre « Lieu de… »). */
+  const [placeTarget, setPlaceTarget] = useState<string[] | null>(null);
+  /** Palette ouverte : ses commandes, préparées à l'ouverture. */
+  const [palette, setPalette] = useState<Command[] | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [viewer, setViewer] = useState<{ ids: string[]; index: number; inTrash: boolean } | null>(null);
-  const [dragging, setDragging] = useState(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const galleryAreaRef = useRef<HTMLDivElement>(null);
 
-  const setView = useCallback((next: ViewId) => {
-    setViewState(next);
-    setSelection(null);
-    window.scrollTo({ top: 0 });
-  }, []);
+  const data = useViewData(library, requestedView, filters, deferredQuery, settings.sort);
+  const { view, currentAlbum, active, trashed, sorted, itemsById, isGalleryView, isPlaces, hasLibrary } = data;
+  const { favorites, albums, hidden } = library;
+  const selector = useSelection(sorted);
+  const { selection, setSelection, selectionRef, selectedIds, toggleSelect, clearSelection, leaveSelectionIfAll } = selector;
 
-  const { importFolders } = library;
+  const setView = useCallback(
+    (next: ViewId) => {
+      setViewState(next);
+      setSelection(null);
+      setFilters(NO_FILTERS);
+      window.scrollTo({ top: 0 });
+    },
+    [setSelection],
+  );
+  const navigate = (next: ViewId) => {
+    setView(next);
+    setQuery('');
+  };
+
+  const { importFolders, importSources, refreshFolders, undo } = library;
   const openFolderPicker = useCallback(() => {
     if (!isDesktopApp) {
       folderInputRef.current?.click();
@@ -118,57 +104,12 @@ export default function App() {
       .catch(() => notify({ tone: 'error', title: 'La fenêtre de choix du dossier n’a pas pu s’ouvrir' }));
   }, [importFolders, notify]);
 
-  // ---------------------------------------------------------------------------
-  // Données affichées
-  // ---------------------------------------------------------------------------
-
-  const { items, hidden, excluded, trash, favorites, albums, importSources } = library;
-
-  const visible = useMemo(() => items.filter((item) => !hidden.has(item.id) && !isExcluded(item.id, excluded)), [items, hidden, excluded]);
-  const active = useMemo(() => visible.filter((item) => !trash.has(item.id)), [visible, trash]);
-  const trashed = useMemo(() => visible.filter((item) => trash.has(item.id)), [visible, trash]);
-  const loadedItems = useMemo(() => items.filter((item) => !hidden.has(item.id)), [items, hidden]);
-
-  const albumId = requestedView.startsWith('album:') ? requestedView.slice('album:'.length) : null;
-  const currentAlbum = albumId ? (albums.find((album) => album.id === albumId) ?? null) : null;
-  // Un album supprimé entre-temps renvoie vers la vue principale.
-  const view: ViewId = albumId && !currentAlbum ? 'all' : requestedView;
-
-  const viewItems = useMemo(() => {
-    if (view === 'trash') return trashed;
-    if (currentAlbum) return filterByView(active, 'album', { favorites, albumIds: new Set(currentAlbum.mediaIds) });
-    if (view === 'settings' || view === 'folders' || view.startsWith('album:')) return [];
-    return filterByView(active, view as CoreViewId, { favorites });
-  }, [view, trashed, active, currentAlbum, favorites]);
-
-  const searched = useMemo(() => searchItems(viewItems, deferredQuery), [viewItems, deferredQuery]);
-  const sorted = useMemo(() => sortItems(searched, settings.sort), [searched, settings.sort]);
-  const groups = useMemo(() => groupItems(sorted, settings.sort), [sorted, settings.sort]);
-
-  const counts = useMemo(() => {
-    const result: Partial<Record<CoreViewId, number>> = { all: active.length, trash: trashed.length };
-    for (const id of ['favorites', 'recent', 'photos', 'videos', 'screenshots'] as const) {
-      result[id] = filterByView(active, id, { favorites }).length;
-    }
-    return result;
-  }, [active, trashed, favorites]);
-
-  const albumCounts = useMemo(() => {
-    const activeIds = new Set(active.map((item) => item.id));
-    return new Map(albums.map((album) => [album.id, album.mediaIds.filter((id) => activeIds.has(id)).length]));
-  }, [albums, active]);
-
-  const librarySummary = useMemo(() => ({ count: loadedItems.length, size: loadedItems.reduce((sum, item) => sum + item.size, 0) }), [loadedItems]);
-
-  const isGalleryView = GALLERY_VIEWS.has(view as CoreViewId) || currentAlbum !== null;
-  const isPlaces = view === 'places';
-  const hasLibrary = items.length > 0;
+  const dragging = useFolderDrop({ importFolders, importSources, notify });
+  const actions = useItemActions({ library, itemsById, currentAlbum, trashed, notify, dialogs, clearSelection, leaveSelectionIfAll, setView });
 
   // ---------------------------------------------------------------------------
   // Visionneuse
   // ---------------------------------------------------------------------------
-
-  const itemsById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
 
   const openViewer = useCallback(
     (list: MediaItem[], item: MediaItem) => {
@@ -196,283 +137,92 @@ export default function App() {
   }, []);
 
   // ---------------------------------------------------------------------------
-  // Sélection
+  // Clic droit, glisser vers la barre latérale, rectangle
   // ---------------------------------------------------------------------------
 
-  const toggleSelect = useCallback(
-    (item: MediaItem, gesture: SelectGesture, context: MediaItem[] = sorted) => {
-      // Lu avant la mise à jour : la fonction passée à setSelection s'exécute plus tard.
-      const last = lastSelectedRef.current;
-      setSelection((current) => {
-        const next = new Set(current ?? []);
-        if (gesture.shiftKey && last && last !== item.id) {
-          const from = context.findIndex((entry) => entry.id === last);
-          const to = context.findIndex((entry) => entry.id === item.id);
-          if (from !== -1 && to !== -1) {
-            const [start, end] = from < to ? [from, to] : [to, from];
-            for (const entry of context.slice(start, end + 1)) next.add(entry.id);
-            return next;
-          }
-        }
-        if (next.has(item.id)) next.delete(item.id);
-        else next.add(item.id);
-        return next;
-      });
-      lastSelectedRef.current = item.id;
+  /** Clic droit : sur un élément de la sélection, le menu agit sur toute la sélection. */
+  const openContextMenu = useCallback(
+    (item: MediaItem, point: { x: number; y: number }) => {
+      const current = selectionRef.current;
+      const ids = current && current.has(item.id) && current.size > 1 ? Array.from(current) : [item.id];
+      setContextTarget({ ...point, item, ids });
     },
-    [sorted],
+    [selectionRef],
   );
 
-  const selectedIds = useMemo(() => (selection ? Array.from(selection) : []), [selection]);
-  const clearSelection = useCallback(() => setSelection(null), []);
+  const { drag, begin: beginDrag } = useTileDrag((ids, target) => {
+    if (target.kind === 'album') actions.addIdsToAlbum(target.albumId, ids);
+    else if (target.kind === 'new-album') void actions.createAlbum(ids);
+    else if (target.kind === 'trash') actions.trashIds(ids);
+    else actions.addIdsToFavorites(ids);
+  });
 
-  /** Coche ou décoche tout un groupe (un mois) ; commence une sélection si besoin. */
-  const toggleGroup = useCallback((groupItems: MediaItem[]) => {
-    setSelection((current) => {
-      const next = new Set(current ?? []);
-      const all = groupItems.every((item) => next.has(item.id));
-      for (const item of groupItems) {
-        if (all) next.delete(item.id);
-        else next.add(item.id);
-      }
-      return next;
-    });
-  }, []);
+  /** Glisser une vignette de la sélection emporte toute la sélection. */
+  const beginTileDrag = useCallback(
+    (item: MediaItem, event: PointerEvent) => {
+      const current = selectionRef.current;
+      beginDrag(item, current && current.has(item.id) ? Array.from(current) : [item.id], event);
+    },
+    [beginDrag, selectionRef],
+  );
+
+  const marquee = useMarquee(galleryAreaRef, hasLibrary && isGalleryView ? selector.onMarquee : undefined);
+
+  // ---------------------------------------------------------------------------
+  // Raccourcis, annulation, palette
+  // ---------------------------------------------------------------------------
 
   // Taille des vignettes : curseur, ⌘+ et ⌘−, pincement du pavé tactile, menu Présentation.
-  const resizeTiles = useCallback(
-    (delta: number) => setSettings((current) => ({ ...current, tileSize: clampTileSize(current.tileSize + delta) })),
-    [setSettings],
-  );
-  const lastKeyResizeRef = useRef(0);
+  const resizeTiles = useCallback((delta: number) => setSettings((current) => ({ ...current, tileSize: clampTileSize(current.tileSize + delta) })), [setSettings]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (viewer || isTyping(event.target) || document.querySelector('[role="dialog"]')) return;
-      if (event.key === 'Escape' && selection) {
-        setSelection(null);
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a' && isGalleryView && sorted.length > 0) {
-        event.preventDefault();
-        setSelection(new Set(sorted.map((item) => item.id)));
-      } else if ((event.metaKey || event.ctrlKey) && ['=', '+', '-'].includes(event.key) && isGalleryView && hasLibrary) {
-        // Au lieu du zoom de la page : la taille des vignettes.
-        event.preventDefault();
-        lastKeyResizeRef.current = performance.now();
-        resizeTiles(event.key === '-' ? -1 : 1);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewer, selection, isGalleryView, hasLibrary, sorted, resizeTiles]);
+  const runUndo = useCallback(() => {
+    const label = undo();
+    notify(label ? { tone: 'info', title: 'Annulé', description: label } : { tone: 'info', title: 'Rien à annuler' });
+  }, [undo, notify]);
 
-  // ---------------------------------------------------------------------------
-  // Glisser-déposer de dossiers
-  // ---------------------------------------------------------------------------
-
-  // Application Mac : le Finder transmet directement les chemins des dossiers déposés.
-  useEffect(() => {
-    if (!isDesktopApp) return;
-    return onFileDrop((event) => {
-      if (event.type === 'enter') setDragging(true);
-      else if (event.type === 'leave') setDragging(false);
-      else {
-        setDragging(false);
-        importFolders(event.paths);
-      }
-    });
-  }, [importFolders]);
-
-  // Application Mac : commandes de la barre de menus.
-  const { refreshFolders } = library;
-  useEffect(() => {
-    if (!isDesktopApp) return;
-    return onMenuCommand((command) => {
-      if (command === 'add-folder') openFolderPicker();
-      else if (command === 'refresh-folders') refreshFolders();
-      // Le raccourci clavier a peut-être déjà été traité par la page : pas de double pas.
-      else if (performance.now() - lastKeyResizeRef.current > 300) resizeTiles(command === 'tiles-larger' ? 1 : -1);
-    });
-  }, [openFolderPicker, refreshFolders, resizeTiles]);
-
-  // Version web : glisser-déposer du navigateur.
-  useEffect(() => {
-    if (isDesktopApp) return;
-    let depth = 0;
-    const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
-    const onDragEnter = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      depth += 1;
-      setDragging(true);
-    };
-    const onDragOver = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-    };
-    const onDragLeave = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      depth = Math.max(0, depth - 1);
-      if (depth === 0) setDragging(false);
-    };
-    const onDrop = (event: DragEvent) => {
-      if (!hasFiles(event) || !event.dataTransfer) return;
-      event.preventDefault();
-      depth = 0;
-      setDragging(false);
-      fromDataTransfer(event.dataTransfer)
-        .then((sources) => {
-          if (sources.length === 0) notify({ tone: 'info', title: 'Rien à ajouter', description: 'Déposez un dossier contenant des photos ou des vidéos.' });
-          else importSources(sources);
-        })
-        .catch(() => notify({ tone: 'error', title: 'Le dossier déposé n’a pas pu être lu', description: 'Essayez avec le bouton « Ajouter un dossier ».' }));
-    };
-    window.addEventListener('dragenter', onDragEnter);
-    window.addEventListener('dragover', onDragOver);
-    window.addEventListener('dragleave', onDragLeave);
-    window.addEventListener('drop', onDrop);
-    return () => {
-      window.removeEventListener('dragenter', onDragEnter);
-      window.removeEventListener('dragover', onDragOver);
-      window.removeEventListener('dragleave', onDragLeave);
-      window.removeEventListener('drop', onDrop);
-    };
-  }, [importSources, notify]);
-
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
-
-  const albumNameIsFree = (name: string, exceptId?: string) =>
-    albums.some((album) => album.id !== exceptId && album.name.toLocaleLowerCase('fr') === name.toLocaleLowerCase('fr')) ? 'Un album porte déjà ce nom.' : null;
-
-  const createAlbum = async (mediaIds: string[] = []) => {
-    const name = await prompt({ title: 'Nouvel album', label: 'Nom de l’album', confirmLabel: 'Créer l’album', placeholder: 'Vacances 2024', validate: (value) => albumNameIsFree(value) });
-    if (!name) return;
-    const album = library.createAlbum(name, mediaIds);
-    if (mediaIds.length > 0) {
-      setSelection(null);
-      notify({ tone: 'success', title: `Album « ${album.name} » créé`, description: `${formatCount(mediaIds.length, 'élément ajouté', 'éléments ajoutés')}.` });
-    } else {
-      setView(`album:${album.id}`);
-    }
-  };
-
-  const renameAlbum = async () => {
-    if (!currentAlbum) return;
-    const name = await prompt({
-      title: 'Renommer l’album',
-      label: 'Nom de l’album',
-      confirmLabel: 'Renommer',
-      initialValue: currentAlbum.name,
-      validate: (value) => albumNameIsFree(value, currentAlbum.id),
-    });
-    if (name) library.renameAlbum(currentAlbum.id, name);
-  };
-
-  const deleteAlbum = async () => {
-    if (!currentAlbum) return;
-    const ok = await confirm({
-      title: `Supprimer l’album « ${currentAlbum.name} » ?`,
-      message: 'Les photos restent dans la bibliothèque ; seul l’album disparaît.',
-      confirmLabel: 'Supprimer l’album',
-      danger: true,
-    });
-    if (!ok) return;
-    library.deleteAlbum(currentAlbum.id);
-    setView('all');
-  };
-
-  const deletePermanently = async (ids: string[]) => {
-    if (isDesktopApp) {
-      const ok = await confirm({
-        title: `Mettre ${formatCount(ids.length, 'élément')} dans la Corbeille du Mac ?`,
-        message:
-          'Les fichiers quittent leur dossier et rejoignent la Corbeille du Mac. Vous pourrez les récupérer depuis le Finder tant que la Corbeille n’est pas vidée.',
-        confirmLabel: 'Mettre dans la Corbeille',
-        danger: true,
-      });
-      if (!ok) return false;
-      try {
-        const { done, failed } = await library.sendToMacTrash(ids);
-        setSelection(null);
-        if (done > 0) notify({ tone: 'success', title: `${formatCount(done, 'fichier placé', 'fichiers placés')} dans la Corbeille du Mac` });
-        if (failed > 0) {
-          notify({ tone: 'error', title: `${formatCount(failed, 'fichier n’a pas pu être déplacé', 'fichiers n’ont pas pu être déplacés')}`, description: 'Ils sont peut-être verrouillés ou sur un disque en lecture seule.' });
-        }
-        return done > 0;
-      } catch (error) {
-        console.error(error);
-        notify({ tone: 'error', title: 'La Corbeille du Mac n’a pas pu être utilisée' });
-        return false;
-      }
-    }
-    const ok = await confirm({
-      title: `Supprimer définitivement ${formatCount(ids.length, 'élément')} ?`,
-      message:
-        'Ils ne seront plus affichés dans MetaMap, même si vous rouvrez leur dossier. Les fichiers restent sur votre disque, et vous pourrez les réafficher depuis les Réglages.',
-      confirmLabel: 'Supprimer définitivement',
-      danger: true,
-    });
-    if (!ok) return false;
-    library.hidePermanently(ids);
-    setSelection(null);
-    return true;
-  };
-
-  const emptyTrash = async () => {
-    if (trashed.length > 0) await deletePermanently(trashed.map((item) => item.id));
-  };
-
-  const clearLibrary = async () => {
-    const ok = await confirm(
-      isDesktopApp
-        ? {
-            title: 'Retirer tous les dossiers de MetaMap ?',
-            message: 'Ils ne seront plus rouverts au lancement. Vos fichiers ne sont pas touchés ; favoris, albums et réglages sont conservés.',
-            confirmLabel: 'Tout retirer',
-            danger: true,
-          }
-        : {
-            title: 'Décharger toute la bibliothèque ?',
-            message: 'Les dossiers chargés seront retirés de MetaMap. Vos fichiers, favoris, albums et réglages sont conservés.',
-            confirmLabel: 'Tout décharger',
-            danger: true,
-          },
+  const openPalette = () =>
+    setPalette(
+      buildPaletteCommands({
+        albums,
+        undoLabel: library.undoLabel,
+        desktop: isDesktopApp,
+        hasFolders: library.folders.length > 0,
+        hasLibrary,
+        isGalleryView,
+        isPlaces,
+        shownCount: sorted.length,
+        filtersActive: hasFilters(filters),
+        sort: settings.sort,
+        theme: settings.theme,
+        go: navigate,
+        undo: runUndo,
+        addFolder: openFolderPicker,
+        refreshFolders,
+        focusSearch: () => requestAnimationFrame(() => document.getElementById(SEARCH_INPUT_ID)?.focus()),
+        selectAll: () => selector.selectAll(sorted),
+        exportView: () => void actions.exportInformation(sorted.map((item) => item.id)),
+        createAlbum: () => void actions.createAlbum(),
+        clearFilters: () => setFilters(NO_FILTERS),
+        setSort: (sort) => setSettings((current) => ({ ...current, sort })),
+        resizeTiles,
+        setTheme: (theme) => setSettings((current) => ({ ...current, theme })),
+        showShortcuts: () => setShortcutsOpen(true),
+      }),
     );
-    if (ok) {
-      library.clearLibrary();
-      setView('all');
-    }
-  };
 
-  const downloadSelection = async () => {
-    const chosen = selectedIds.map((id) => itemsById.get(id)).filter((item): item is MediaItem => item !== undefined);
-    if (isDesktopApp) {
-      try {
-        const result = await copyFilesToFolder(chosen.flatMap((item) => (item.file.path ? [item.file.path] : [])));
-        if (!result) return;
-        const folderName = result.destination.split('/').pop() || result.destination;
-        notify({
-          tone: result.failed.length > 0 ? 'error' : 'success',
-          title: `${formatCount(result.copied, 'fichier copié', 'fichiers copiés')} dans « ${folderName} »`,
-          description: result.failed.length > 0 ? `${formatCount(result.failed.length, 'fichier n’a pas pu être copié', 'fichiers n’ont pas pu être copiés')}.` : undefined,
-          action: { label: 'Afficher dans le Finder', onClick: () => void revealInFinder(result.destination) },
-        });
-        setSelection(null);
-      } catch (error) {
-        console.error(error);
-        notify({ tone: 'error', title: 'La copie a échoué' });
-      }
-      return;
-    }
-    if (chosen.length > MAX_DOWNLOADS) {
-      notify({ tone: 'info', title: `Sélectionnez au plus ${MAX_DOWNLOADS} éléments`, description: 'Au-delà, le navigateur bloque les téléchargements multiples.' });
-      return;
-    }
-    void downloadFiles(chosen.map((item) => ({ file: item.file, name: item.name })));
-
-  };
+  useAppShortcuts({
+    viewerOpen: viewer !== null,
+    selecting: selection !== null,
+    onClearSelection: clearSelection,
+    onSelectAll: isGalleryView && sorted.length > 0 ? () => selector.selectAll(sorted) : undefined,
+    onResize: resizeTiles,
+    resizeByKey: isGalleryView && hasLibrary,
+    onOpenPalette: openPalette,
+    onShowShortcuts: () => setShortcutsOpen(true),
+    onUndo: runUndo,
+    onAddFolder: openFolderPicker,
+    onRefreshFolders: refreshFolders,
+  });
 
   // ---------------------------------------------------------------------------
   // Rendu
@@ -480,116 +230,21 @@ export default function App() {
 
   const title = currentAlbum ? currentAlbum.name : view === 'settings' ? 'Réglages' : NAV_LABELS[view as CoreViewId];
   const allSelectedFavorites = selectedIds.length > 0 && selectedIds.every((id) => favorites.has(id));
-  const totalSize = useMemo(() => sorted.reduce((sum, item) => sum + item.size, 0), [sorted]);
 
-  const renderGallery = () => {
-    if (!hasLibrary) {
-      return library.importStatus ? (
-        <EmptyView icon={<Loader2 className="animate-spin" />} title={`Lecture de « ${library.importStatus.folder} »`}>
-          {library.importStatus.total === 0
-            ? 'Recherche des photos et des vidéos du dossier…'
-            : `${library.importStatus.current.toLocaleString('fr-FR')} sur ${library.importStatus.total.toLocaleString('fr-FR')} fichiers. Les photos s’affichent au fur et à mesure de la lecture.`}
-        </EmptyView>
-      ) : (
-        <Welcome onAddFolder={openFolderPicker} />
-      );
+  // Barre d'état : ce qui est affiché, ou ce qui est sélectionné.
+  const status = useMemo(() => {
+    if (selection && selection.size > 0) {
+      const size = selectedIds.reduce((sum, id) => sum + (itemsById.get(id)?.size ?? 0), 0);
+      return `${formatCount(selection.size, 'élément sélectionné', 'éléments sélectionnés')} sur ${sorted.length.toLocaleString('fr-FR')}, ${formatBytes(size)}`;
     }
-
-    const empty = sorted.length === 0;
-    const byDate = settings.sort === 'date-desc' || settings.sort === 'date-asc';
-    // Frise chronologique : utile dès que la galerie dépasse quelques écrans.
-    const showTimeline = !empty && byDate && groups.length > 2 && sorted.length > 120;
-    return (
-      <div className={cn('px-4 pt-1 pb-16 sm:px-6', showTimeline && 'sm:pr-[76px]')}>
-        <div className="mb-6 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
-          <p className="text-sm text-muted tabular-nums">
-            {deferredQuery
-              ? `${formatCount(sorted.length, 'résultat')} pour « ${deferredQuery} »`
-              : `${formatCount(sorted.length, 'élément')}, ${formatBytes(totalSize)}`}
-          </p>
-          {view === 'trash' && trashed.length > 0 && (
-            <>
-              <p className="text-sm text-muted">
-                {isDesktopApp ? 'Vider la corbeille met les fichiers dans la Corbeille du Mac.' : 'Les fichiers ne sont jamais supprimés de votre disque.'}
-              </p>
-              <Button size="sm" variant="danger-soft" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={emptyTrash}>
-                Vider la corbeille
-              </Button>
-            </>
-          )}
-          {currentAlbum && (
-            <div className="ml-auto">
-              <Menu
-                trigger={({ toggle }) => (
-                  <Button size="sm" variant="ghost" icon={<MoreHorizontal className="size-4" />} onClick={toggle}>
-                    Album
-                  </Button>
-                )}
-              >
-                {(close) => (
-                  <>
-                    <MenuItem
-                      icon={<Pencil />}
-                      onSelect={() => {
-                        close();
-                        void renameAlbum();
-                      }}
-                    >
-                      Renommer
-                    </MenuItem>
-                    <MenuItem
-                      icon={<Trash2 />}
-                      danger
-                      onSelect={() => {
-                        close();
-                        void deleteAlbum();
-                      }}
-                    >
-                      Supprimer l’album
-                    </MenuItem>
-                  </>
-                )}
-              </Menu>
-            </div>
-          )}
-          {!empty && (
-            <div className={cn(!currentAlbum && !(view === 'trash' && trashed.length > 0) && 'ml-auto')}>
-              <TileSizeControl value={settings.tileSize} onChange={(value) => resizeTiles(value - settings.tileSize)} />
-            </div>
-          )}
-        </div>
-
-        {empty ? (
-          deferredQuery ? (
-            <EmptyView icon={<SearchX />} title="Aucun résultat">
-              Essayez un autre mot : un nom de fichier, un dossier, un mois (« juillet 2023 »), un appareil ou un format (« heic »).
-            </EmptyView>
-          ) : currentAlbum ? (
-            <EmptyView icon={<FolderOpen />} title="Cet album est vide">
-              Sélectionnez des photos dans la galerie, puis choisissez « Ajouter à un album ».
-            </EmptyView>
-          ) : (
-            <EmptyView icon={<Images />} title={EMPTY_MESSAGES[view as CoreViewId]?.title ?? 'Rien à afficher'}>
-              {EMPTY_MESSAGES[view as CoreViewId]?.text}
-            </EmptyView>
-          )
-        ) : (
-          <Gallery
-            groups={groups}
-            favorites={favorites}
-            selection={selection}
-            badges={settings.badges}
-            rowHeight={TILE_SIZES[settings.tileSize]}
-            onOpen={openFromGallery}
-            onToggleSelect={toggleSelect}
-            onToggleGroup={toggleGroup}
-            timeline={showTimeline}
-            onResize={resizeTiles}
-          />
-        )}
-      </div>
-    );
-  };
+    const size = formatBytes(sorted.reduce((sum, item) => sum + item.size, 0));
+    if (deferredQuery) return `${formatCount(sorted.length, 'résultat')} pour « ${deferredQuery} », ${size}`;
+    if (hasFilters(filters)) return `${sorted.length.toLocaleString('fr-FR')} sur ${formatCount(data.viewItems.length, 'élément')} avec les filtres, ${size}`;
+    const videos = sorted.filter((item) => item.kind === 'video').length;
+    const photos = sorted.length - videos;
+    const detail = photos > 0 && videos > 0 ? ` : ${formatCount(photos, 'photo')} et ${formatCount(videos, 'vidéo')}` : '';
+    return `${formatCount(sorted.length, 'élément')}${detail}, ${size}`;
+  }, [selection, selectedIds, itemsById, sorted, deferredQuery, filters, data.viewItems.length]);
 
   const renderContent = () => {
     if (view === 'settings') {
@@ -599,16 +254,16 @@ export default function App() {
           onChange={setSettings}
           hiddenCount={hidden.size}
           onUnhideAll={library.unhideAll}
-          libraryCount={items.length}
-          onClearLibrary={clearLibrary}
+          libraryCount={library.items.length}
+          onClearLibrary={actions.clearLibrary}
         />
       );
     }
     if (view === 'folders') {
       return (
         <FoldersView
-          items={loadedItems}
-          excluded={excluded}
+          items={data.loadedItems}
+          excluded={library.excluded}
           onSetExcluded={library.setFolderExcluded}
           onRemoveRoot={library.removeFolder}
           onAddFolder={openFolderPicker}
@@ -618,6 +273,13 @@ export default function App() {
           onRevealFolder={(path) => void revealInFinder(path)}
           onForgetFolder={library.forgetFolder}
         />
+      );
+    }
+    if (view === 'duplicates' && hasLibrary) {
+      return (
+        <Suspense fallback={null}>
+          <DuplicatesView items={active} favorites={favorites} albums={albums} onOpen={openViewer} onTrash={actions.trashIds} />
+        </Suspense>
       );
     }
     if (isPlaces && hasLibrary) {
@@ -638,11 +300,45 @@ export default function App() {
             placeNames={settings.placeNames}
             onOpen={openViewer}
             onToggleSelect={toggleSelect}
+            onContextMenu={openContextMenu}
+            onBeginDrag={beginTileDrag}
           />
         </Suspense>
       );
     }
-    return renderGallery();
+    return (
+      <GalleryPage
+        areaRef={galleryAreaRef}
+        hasLibrary={hasLibrary}
+        importStatus={library.importStatus}
+        onAddFolder={openFolderPicker}
+        view={view}
+        currentAlbum={currentAlbum}
+        viewItems={data.viewItems}
+        filtered={data.filtered}
+        sorted={sorted}
+        groups={data.groups}
+        trashedCount={trashed.length}
+        filters={filters}
+        filterCounts={data.filterCounts}
+        onFiltersChange={setFilters}
+        query={deferredQuery}
+        sort={settings.sort}
+        tileSize={settings.tileSize}
+        badges={settings.badges}
+        favorites={favorites}
+        selection={selection}
+        onOpen={openFromGallery}
+        onToggleSelect={toggleSelect}
+        onToggleGroup={selector.toggleGroup}
+        onResize={resizeTiles}
+        onContextMenu={openContextMenu}
+        onBeginDrag={beginTileDrag}
+        onEmptyTrash={() => void actions.emptyTrash()}
+        onRenameAlbum={() => void actions.renameAlbum()}
+        onDeleteAlbum={() => void actions.deleteAlbum()}
+      />
+    );
   };
 
   return (
@@ -650,17 +346,16 @@ export default function App() {
       <Sidebar
         view={view}
         nav={settings.nav}
-        counts={counts}
+        counts={data.counts}
         albums={albums}
-        albumCounts={albumCounts}
-        library={librarySummary}
+        albumCounts={data.albumCounts}
+        library={data.librarySummary}
         open={menuOpen}
-        onNavigate={(next) => {
-          setView(next);
-          setQuery('');
-        }}
-        onCreateAlbum={() => void createAlbum()}
+        onNavigate={navigate}
+        onCreateAlbum={() => void actions.createAlbum()}
         onClose={() => setMenuOpen(false)}
+        dragActive={drag !== null}
+        dropOver={drag?.over ?? null}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -674,31 +369,16 @@ export default function App() {
               albums={albums}
               allFavorites={allSelectedFavorites}
               onClear={clearSelection}
-              onSelectAll={() => setSelection(new Set(sorted.map((item) => item.id)))}
+              onSelectAll={() => selector.selectAll(sorted)}
               onFavorite={(value) => library.setFavorite(selectedIds, value)}
-              onAddToAlbum={(id) => {
-                library.addToAlbum(id, selectedIds);
-                const album = albums.find((entry) => entry.id === id);
-                notify({ tone: 'success', title: `${formatCount(selectedIds.length, 'élément ajouté', 'éléments ajoutés')} à « ${album?.name ?? 'l’album'} »` });
-                setSelection(null);
-              }}
-              onAddToNewAlbum={() => void createAlbum(selectedIds)}
-              onRemoveFromAlbum={() => {
-                if (!currentAlbum) return;
-                library.removeFromAlbum(currentAlbum.id, selectedIds);
-                setSelection(null);
-              }}
-              onDownload={() => void downloadSelection()}
-              onTrash={() => {
-                library.moveToTrash(selectedIds);
-                setSelection(null);
-              }}
-              onRestore={() => {
-                library.restore(selectedIds);
-                notify({ tone: 'success', title: `${formatCount(selectedIds.length, 'élément restauré', 'éléments restaurés')}` });
-                setSelection(null);
-              }}
-              onDeletePermanently={() => void deletePermanently(selectedIds)}
+              onAddToAlbum={(id) => actions.addIdsToAlbum(id, selectedIds)}
+              onAddToNewAlbum={() => void actions.createAlbum(selectedIds)}
+              onRemoveFromAlbum={() => actions.removeIdsFromAlbum(selectedIds)}
+              onDownload={() => void actions.downloadIds(selectedIds)}
+              onExport={() => void actions.exportInformation(selectedIds)}
+              onTrash={() => actions.trashIds(selectedIds)}
+              onRestore={() => actions.restoreIds(selectedIds)}
+              onDeletePermanently={() => void actions.deletePermanently(selectedIds)}
             />
           ) : (
             <TopBar
@@ -724,6 +404,12 @@ export default function App() {
             {renderContent()}
           </ErrorBoundary>
         </main>
+
+        {hasLibrary && isGalleryView && (
+          <StatusBar onOpenPalette={openPalette} onOpenShortcuts={() => setShortcutsOpen(true)}>
+            {status}
+          </StatusBar>
+        )}
       </div>
 
       {!isDesktopApp && <FolderPicker inputRef={folderInputRef} onFiles={(files) => library.importSources(fromFileList(files))} />}
@@ -751,8 +437,71 @@ export default function App() {
             mapStyle={settings.mapStyle}
             placeNames={settings.placeNames}
             onCopySaved={(written, original) => void library.addWrittenFile(written, original)}
+            onEditPlace={(item) => setPlaceTarget([item.id])}
           />
         </ErrorBoundary>
+      )}
+
+      {contextTarget && (
+        <ItemContextMenu
+          target={contextTarget}
+          selected={selection?.has(contextTarget.item.id) ?? false}
+          allFavorites={contextTarget.ids.every((id) => favorites.has(id))}
+          albums={albums}
+          currentAlbum={currentAlbum}
+          inTrash={view === 'trash'}
+          onClose={() => setContextTarget(null)}
+          onOpen={(item) => openViewer(sorted.some((entry) => entry.id === item.id) ? sorted : [item], item)}
+          onToggleSelect={(item) => toggleSelect(item, { shiftKey: false })}
+          onFavorite={(ids, value) => library.setFavorite(ids, value)}
+          onAddToAlbum={actions.addIdsToAlbum}
+          onAddToNewAlbum={(ids) => void actions.createAlbum(ids)}
+          onRemoveFromAlbum={actions.removeIdsFromAlbum}
+          onSetPlace={setPlaceTarget}
+          onReveal={(item) => item.file.path && void revealInFinder(item.file.path)}
+          onCopy={(ids) => void actions.downloadIds(ids)}
+          onExport={(ids) => void actions.exportInformation(ids)}
+          onTrash={actions.trashIds}
+          onRestore={actions.restoreIds}
+          onDeletePermanently={(ids) => void actions.deletePermanently(ids)}
+        />
+      )}
+
+      {palette && <CommandPalette commands={palette} items={active} onOpenItem={(item) => openViewer(active, item)} onClose={() => setPalette(null)} />}
+      {shortcutsOpen && <ShortcutsHelp onClose={() => setShortcutsOpen(false)} />}
+
+      {placeTarget && (
+        <Suspense fallback={null}>
+          <PlaceDialog
+            targets={library.items.filter((item) => placeTarget.includes(item.id))}
+            items={active}
+            mapStyle={settings.mapStyle}
+            onSave={(place) => {
+              library.setManualPlace(placeTarget, place);
+              setPlaceTarget(null);
+              notify({ tone: 'success', title: placeTarget.length === 1 ? 'Lieu enregistré' : `Lieu enregistré pour ${formatCount(placeTarget.length, 'élément')}`, description: `${MOD} Z pour annuler.` });
+            }}
+            onRemove={
+              library.items.some((item) => item.manualPlace && placeTarget.includes(item.id))
+                ? () => {
+                    library.setManualPlace(placeTarget, null);
+                    setPlaceTarget(null);
+                    notify({ tone: 'info', title: 'Lieu ajouté retiré', description: `${MOD} Z pour annuler.` });
+                  }
+                : undefined
+            }
+            onClose={() => setPlaceTarget(null)}
+          />
+        </Suspense>
+      )}
+
+      {drag && <DragGhost drag={drag} albums={albums} />}
+      {marquee && (
+        <div
+          aria-hidden
+          className="pointer-events-none fixed z-[60] rounded-sm border border-accent bg-accent/10"
+          style={{ left: marquee.left, top: marquee.top, width: marquee.width, height: marquee.height }}
+        />
       )}
 
       {dragging && <DropOverlay />}

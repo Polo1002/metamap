@@ -1,4 +1,4 @@
-import { Copy, Download, EyeOff, FolderMinus, FolderPlus, Plus, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
+import { Copy, Download, EyeOff, FileSpreadsheet, FolderMinus, FolderPlus, Plus, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
 import type { Album } from '../types';
 import { formatCount } from '../lib/format';
 import { isDesktopApp } from '../platform/desktop';
@@ -19,6 +19,7 @@ interface SelectionBarProps {
   onAddToNewAlbum: () => void;
   onRemoveFromAlbum: () => void;
   onDownload: () => void;
+  onExport: () => void;
   onTrash: () => void;
   onRestore: () => void;
   onDeletePermanently: () => void;
@@ -113,6 +114,9 @@ export default function SelectionBar(props: SelectionBarProps) {
 
             <IconButton label={isDesktopApp ? 'Copier dans un dossier…' : 'Télécharger'} disabled={none} onClick={props.onDownload}>
               {isDesktopApp ? <Copy /> : <Download />}
+            </IconButton>
+            <IconButton label="Exporter les informations (CSV)…" disabled={none} onClick={props.onExport}>
+              <FileSpreadsheet />
             </IconButton>
 
             <Button size="sm" variant="danger-soft" className="ml-1" icon={<Trash2 className="size-4" />} disabled={none} onClick={props.onTrash}>

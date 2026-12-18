@@ -252,3 +252,15 @@ input[type="range"].range::-moz-range-thumb {
   border: 3px solid #ffffff;
   box-shadow: 0 0 0 6px rgb(217 69 43 / 0.25);
 }
+
+/* Pendant un glisser de vignettes ou une sélection au rectangle : pas de sélection de texte. */
+.is-dragging-tiles,
+.is-dragging-tiles * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.is-marquee,
+.is-marquee * {
+  user-select: none;
+}

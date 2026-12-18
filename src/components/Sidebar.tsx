@@ -1,4 +1,4 @@
-import { Clock, Film, Folder, FolderOpen, Image, Images, Map as MapIcon, Monitor, Plus, Settings as SettingsIcon, Star, Trash2, type LucideIcon } from 'lucide-react';
+import { Clock, CopyCheck, Film, Folder, FolderOpen, Image, Images, Map as MapIcon, Monitor, Plus, Settings as SettingsIcon, Star, Trash2, type LucideIcon } from 'lucide-react';
 import { useEffect } from 'react';
 import type { Album, CoreViewId, NavItemConfig, NavSection, ViewId } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
@@ -16,6 +16,7 @@ export const NAV_ICONS: Record<CoreViewId, LucideIcon> = {
   places: MapIcon,
   photos: Image,
   videos: Film,
+  duplicates: CopyCheck,
   trash: Trash2,
 };
 
@@ -30,27 +31,54 @@ interface SidebarProps {
   onNavigate: (view: ViewId) => void;
   onCreateAlbum: () => void;
   onClose: () => void;
+  /** Glisser de vignettes en cours : les cibles possibles se signalent, celle survolée ressort. */
+  dragActive?: boolean;
+  dropOver?: string | null;
 }
 
-function NavButton({ active, icon: Icon, label, count, onClick }: { active: boolean; icon: LucideIcon; label: string; count?: number; onClick: () => void }) {
+/** Cibles d'un glisser de vignettes dans la navigation. */
+const DROP_VIEWS: Partial<Record<ViewId, string>> = { favorites: 'favorites', trash: 'trash' };
+
+interface NavButtonProps {
+  active: boolean;
+  icon: LucideIcon;
+  label: string;
+  count?: number;
+  onClick: () => void;
+  /** Valeur `data-drop` : on peut y déposer des vignettes. */
+  drop?: string;
+  dragActive?: boolean;
+  dropOver?: string | null;
+}
+
+function NavButton({ active, icon: Icon, label, count, onClick, drop, dragActive, dropOver }: NavButtonProps) {
+  const target = dragActive && drop !== undefined;
+  const over = target && dropOver === drop;
   return (
     <button
       type="button"
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
+      data-drop={drop}
       className={cn(
         'group flex h-9 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] transition-colors',
-        active ? 'bg-surface font-semibold text-ink shadow-[0_0_0_1px_var(--color-line)]' : 'text-muted hover:bg-surface-2 hover:text-ink',
+        over
+          ? 'bg-accent-soft font-semibold text-accent shadow-[0_0_0_2px_var(--color-accent)]'
+          : target
+            ? 'text-ink shadow-[inset_0_0_0_1px_var(--color-line-strong)]'
+            : active
+              ? 'bg-surface font-semibold text-ink shadow-[0_0_0_1px_var(--color-line)]'
+              : 'text-muted hover:bg-surface-2 hover:text-ink',
       )}
     >
-      <Icon className={cn('size-[18px] shrink-0', active ? 'text-accent' : 'text-faint group-hover:text-muted')} />
+      <Icon className={cn('size-[18px] shrink-0', active || over ? 'text-accent' : 'text-faint group-hover:text-muted')} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {count !== undefined && count > 0 && <span className="text-[13px] text-faint tabular-nums">{count.toLocaleString('fr-FR')}</span>}
     </button>
   );
 }
 
-export default function Sidebar({ view, nav, counts, albums, albumCounts, library, open, onNavigate, onCreateAlbum, onClose }: SidebarProps) {
+export default function Sidebar({ view, nav, counts, albums, albumCounts, library, open, onNavigate, onCreateAlbum, onClose, dragActive, dropOver }: SidebarProps) {
   const sections: NavSection[] = ['main', 'collections', 'bottom'];
 
   // Sur petit écran, le menu s'ouvre par-dessus la page : Échap le referme.
@@ -98,8 +126,11 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
                       active={view === item.id}
                       icon={NAV_ICONS[item.id]}
                       label={NAV_LABELS[item.id]}
-                      count={item.id === 'folders' || item.id === 'places' ? undefined : counts[item.id]}
+                      count={item.id === 'folders' || item.id === 'places' || item.id === 'duplicates' ? undefined : counts[item.id]}
                       onClick={() => navigate(item.id)}
+                      drop={view === item.id ? undefined : DROP_VIEWS[item.id]}
+                      dragActive={dragActive}
+                      dropOver={dropOver}
                     />
                   ))}
                 </div>
@@ -110,12 +141,26 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
           <div className="mt-3">
             <div className="flex items-center justify-between pr-1 pl-3">
               <h3 className="pt-2 pb-1.5 text-[13px] font-medium text-faint">Albums</h3>
-              <IconButton label="Créer un album" onClick={onCreateAlbum} className="size-7 [&_svg]:size-4">
+              <IconButton
+                label="Créer un album"
+                onClick={onCreateAlbum}
+                data-drop="new-album"
+                className={cn('size-7 [&_svg]:size-4', dragActive && 'text-ink', dropOver === 'new-album' && 'bg-accent-soft text-accent shadow-[0_0_0_2px_var(--color-accent)]')}
+              >
                 <Plus />
               </IconButton>
             </div>
             {albums.length === 0 ? (
-              <button type="button" onClick={onCreateAlbum} className="w-full rounded-lg px-3 py-1.5 text-left text-sm text-faint hover:bg-surface-2 hover:text-muted">
+              <button
+                type="button"
+                onClick={onCreateAlbum}
+                data-drop="new-album"
+                className={cn(
+                  'w-full rounded-lg px-3 py-1.5 text-left text-sm text-faint hover:bg-surface-2 hover:text-muted',
+                  dragActive && 'text-muted shadow-[inset_0_0_0_1px_var(--color-line-strong)]',
+                  dropOver === 'new-album' && 'bg-accent-soft text-accent shadow-[0_0_0_2px_var(--color-accent)]',
+                )}
+              >
                 Regroupez vos photos préférées dans un album.
               </button>
             ) : (
@@ -128,6 +173,9 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
                     label={album.name}
                     count={albumCounts.get(album.id)}
                     onClick={() => navigate(`album:${album.id}`)}
+                    drop={view === `album:${album.id}` ? undefined : `album:${album.id}`}
+                    dragActive={dragActive}
+                    dropOver={dropOver}
                   />
                 ))}
               </div>
