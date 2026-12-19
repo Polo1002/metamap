@@ -1,0 +1,23 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        La réponse est peut-être déjà dans le [mode d'emploi](https://github.com/Polo1002/metamap#readme), en particulier [Première ouverture sur Mac](https://github.com/Polo1002/metamap#premi%C3%A8re-ouverture-sur-mac).
+
+        **Ce que vous écrivez ici est public** : ne joignez pas de photo personnelle.
+  - type: dropdown
+    id: version
+    attributes:
+      label: Version utilisée
+      options:
+        - Application Mac
+        - Version web (navigateur)
+        - Je ne sais pas
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Votre question
+    validations:
+      required: true

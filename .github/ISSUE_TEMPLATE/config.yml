@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Poser une question
+    url: https://github.com/Polo1002/metamap/discussions/categories/questions-et-aide
+    about: "Installation, première ouverture sur Mac, utilisation : demandez dans les Discussions."
+  - name: Proposer une idée
+    url: https://github.com/Polo1002/metamap/discussions/categories/id%C3%A9es
+    about: "Une amélioration ou une nouvelle fonction ? Proposez-la dans les Discussions."
+  - name: Serveur Discord MetaMap
+    url: https://discord.gg/DbfNd65EPA
+    about: "Les nouvelles versions et l'entraide entre utilisateurs."

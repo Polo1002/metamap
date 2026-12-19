@@ -16,6 +16,15 @@ Vos fichiers ne sont jamais envoyés en ligne : ils sont lus sur votre ordinateu
 
 MetaMap est gratuite et open source, sous [licence MIT](LICENSE).
 
+## Aide et nouvelles
+
+- **Une question** : [Questions et aide](https://github.com/Polo1002/metamap/discussions/categories/questions-et-aide), dans les Discussions.
+- **Un problème** : [signalez-le](https://github.com/Polo1002/metamap/issues/new?template=probleme.yml) avec le formulaire.
+- **Une idée** : [Idées](https://github.com/Polo1002/metamap/discussions/categories/id%C3%A9es), dans les Discussions.
+- **Les nouvelles versions et l'entraide** : le [serveur Discord MetaMap](https://discord.gg/DbfNd65EPA). Sur GitHub, « Watch > Custom > Releases » prévient aussi par e-mail à chaque version.
+
+Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages > Aide et nouvelles.
+
 ## Fonctionnalités
 
 - **Galerie** en rangées justifiées, groupée par mois (ou par appareil, par format selon le tri). Taille des vignettes réglable (curseur, ⌘+ et ⌘−, pincement du pavé tactile). Le mois en cours reste affiché en haut pendant le défilement, chaque mois se sélectionne d'un clic, et une frise chronologique à droite permet de sauter d'une année ou d'un mois à l'autre. Seules les rangées proches de l'écran existent dans la page : défilement, tri et recherche restent instantanés avec des dizaines de milliers de photos. Les miniatures à l'écran passent en premier, celles qu'on a dépassées sont abandonnées.
@@ -279,7 +288,7 @@ python3 -I scripts/places/build_cities.py cities15000.txt src/data/villes.tsv
 
 ## Contribuer
 
-Les signalements de problèmes et les propositions de changements sont bienvenus, en français ou en anglais. Avant d'envoyer une modification, `npm run check` (types, lint, tests) et `npm run build && npm run e2e` doivent passer ; pour l'application Mac, `cargo fmt`, `cargo clippy --all-targets -- -D warnings` et `cargo test --lib` dans `src-tauri/`.
+Les [signalements de problèmes](https://github.com/Polo1002/metamap/issues/new?template=probleme.yml), les [idées](https://github.com/Polo1002/metamap/discussions/categories/id%C3%A9es) et les propositions de changements sont bienvenus, en français ou en anglais. Avant d'envoyer une modification, `npm run check` (types, lint, tests) et `npm run build && npm run e2e` doivent passer ; pour l'application Mac, `cargo fmt`, `cargo clippy --all-targets -- -D warnings` et `cargo test --lib` dans `src-tauri/`.
 
 ## Licence
 

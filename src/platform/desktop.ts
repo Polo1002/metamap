@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
-import { revealItemInDir } from '@tauri-apps/plugin-opener';
+import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { MEDIA_EXTENSIONS } from '../lib/files';
 import { mimeTypeOf, type MediaFile } from '../lib/mediaFile';
 import { basename } from '../lib/paths';
@@ -91,6 +91,11 @@ export async function copyFilesToFolder(paths: string[]): Promise<{ copied: numb
 
 export function revealInFinder(path: string): Promise<void> {
   return revealItemInDir(path);
+}
+
+/** Ouvre une adresse web dans le navigateur par défaut du Mac (adresses permises : capabilities/default.json). */
+export function openInBrowser(url: string): Promise<void> {
+  return openUrl(url);
 }
 
 /** Adresse de la vignette fabriquée par macOS ; la date de modification évite de resservir une ancienne vignette. */
