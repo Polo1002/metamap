@@ -19,3 +19,6 @@ Ensuite, MetaMap s'ouvre normalement.
 
 La version web s'ouvre dans le navigateur : <https://polo1002.github.io/metamap/>. Les photos sont lues sur votre ordinateur, rien n'est envoyé en ligne.
 
+## Aide et nouvelles
+
+Une question ? Demandez dans les [Discussions](https://github.com/Polo1002/metamap/discussions/categories/questions-et-aide). Un problème ? [Signalez-le](https://github.com/Polo1002/metamap/issues/new?template=probleme.yml). Les nouvelles versions sont annoncées sur le [serveur Discord MetaMap](https://discord.gg/DbfNd65EPA).

@@ -1,0 +1,48 @@
+name: Signaler un problème
+description: Quelque chose ne marche pas comme prévu dans MetaMap.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci de prendre le temps de signaler ce problème. Pour une question d'utilisation, les [Discussions](https://github.com/Polo1002/metamap/discussions/categories/questions-et-aide) sont plus adaptées.
+
+        **Ce que vous écrivez ici est public.** Ne joignez pas de photo personnelle et retirez les noms de dossiers ou de lieux que vous ne voulez pas montrer.
+  - type: dropdown
+    id: version
+    attributes:
+      label: Version utilisée
+      options:
+        - Application Mac
+        - Version web (navigateur)
+    validations:
+      required: true
+  - type: input
+    id: numero
+    attributes:
+      label: Numéro de version (application Mac)
+      description: Menu MetaMap > À propos de MetaMap. Laissez vide pour la version web.
+      placeholder: "2.0.0"
+  - type: input
+    id: systeme
+    attributes:
+      label: Mac ou navigateur
+      description: "Par exemple : macOS 15.2 sur MacBook Air M2, ou Safari 18, Chrome 131, Firefox 133."
+    validations:
+      required: true
+  - type: textarea
+    id: probleme
+    attributes:
+      label: Que se passe-t-il ?
+      description: Ce que vous avez fait, ce que vous attendiez, et ce qui s'est passé à la place.
+      placeholder: |
+        1. J'ouvre un dossier de 2 000 photos
+        2. Je clique sur Lieux
+        3. La carte reste vide alors que les photos ont un lieu
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Autres détails
+      description: Capture d'écran sans photo personnelle, formats de fichiers concernés, nombre de photos, message d'erreur…

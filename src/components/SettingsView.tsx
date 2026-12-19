@@ -2,9 +2,10 @@ import { ChevronDown, ChevronUp, Monitor, Moon, Sun } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { MapStyle, NavItemConfig, NavSection, Settings, ThemeMode } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
+import { HELP_LINKS } from '../lib/helpLinks';
 import { usePreparationStatus } from '../hooks/useThumbnailPreparation';
 import { clearStore, storeAvailable, storeSummary } from '../lib/thumbnailStore';
-import { clearThumbnailCache, isDesktopApp, thumbnailCacheSize } from '../platform/desktop';
+import { clearThumbnailCache, isDesktopApp, openInBrowser, thumbnailCacheSize } from '../platform/desktop';
 import { TILE_LAYERS } from '../lib/mapTiles';
 import { DEFAULT_SETTINGS, LOCKED_VIEWS, NAV_LABELS, NAV_SECTION_LABELS } from '../lib/settings';
 import { cn } from '../lib/utils';
@@ -295,6 +296,27 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
           }
         />
       </Section>
+
+      <Section title="Aide et nouvelles" description="Ce que vous écrivez sur GitHub ou Discord est public : n’y joignez pas de photo personnelle.">
+        {HELP_LINKS.map((link) => (
+          <SettingRow
+            key={link.url}
+            label={link.label}
+            hint={link.hint}
+            control={
+              <Button size="sm" onClick={() => openLink(link.url)}>
+                Ouvrir
+              </Button>
+            }
+          />
+        ))}
+      </Section>
     </div>
   );
+}
+
+/** Application Mac : navigateur par défaut ; version web : nouvel onglet. */
+function openLink(url: string) {
+  if (isDesktopApp) void openInBrowser(url);
+  else window.open(url, '_blank', 'noopener,noreferrer');
 }
