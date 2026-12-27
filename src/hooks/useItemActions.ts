@@ -3,10 +3,17 @@ import { buildCsv, csvFileName } from '../lib/exportCsv';
 import { formatCount } from '../lib/format';
 import { loadCityIndex } from '../lib/places';
 import { downloadBlob, downloadFiles } from '../lib/utils';
-import { copyFilesToFolder, isDesktopApp, revealInFinder, saveTextFile } from '../platform/desktop';
+import { copyFilesToFolder, isDesktopApp, revealInFinder, saveTextFile, type TrashProblem } from '../platform/desktop';
 import type { useDialogs } from '../components/ui/Dialog';
 import type { ToastInput } from '../components/ui/Toaster';
 import type { Library } from './useLibrary';
+
+/** Pourquoi des fichiers sont restés en place au lieu d'aller dans la Corbeille du Mac. */
+const TRASH_PROBLEMS: Array<[TrashProblem, string]> = [
+  ['changed', 'Ce ne sont plus les fichiers que MetaMap a lus (modifiés, ou autre carte du même nom) : actualisez les dossiers (⌘R).'],
+  ['missing', 'Leur disque est peut-être débranché.'],
+  ['refused', 'Ils sont peut-être verrouillés ou sur un disque en lecture seule.'],
+];
 
 /** Au-delà, le navigateur bloque les téléchargements multiples. */
 const MAX_DOWNLOADS = 50;
@@ -105,6 +112,8 @@ export function useItemActions({ library, itemsById, currentAlbum, trashed, noti
   /** Corbeille du Mac (application) ou suppression de l'affichage (version web), après confirmation. */
   const deletePermanently = async (ids: string[]) => {
     if (isDesktopApp) {
+      // Les fichiers affichés maintenant : une autre carte peut être branchée avant la confirmation.
+      const files = pick(ids);
       const ok = await confirm({
         title: `Mettre ${formatCount(ids.length, 'élément')} dans la Corbeille du Mac ?`,
         message: 'Les fichiers quittent leur dossier et rejoignent la Corbeille du Mac. Vous pourrez les récupérer depuis le Finder tant que la Corbeille n’est pas vidée.',
@@ -113,11 +122,17 @@ export function useItemActions({ library, itemsById, currentAlbum, trashed, noti
       });
       if (!ok) return false;
       try {
-        const { done, failed } = await library.sendToMacTrash(ids);
+        const { done, problems } = await library.sendToMacTrash(files);
         clearSelection();
         if (done > 0) notify({ tone: 'success', title: `${formatCount(done, 'fichier placé', 'fichiers placés')} dans la Corbeille du Mac` });
-        if (failed > 0) {
-          notify({ tone: 'error', title: `${formatCount(failed, 'fichier n’a pas pu être déplacé', 'fichiers n’ont pas pu être déplacés')}`, description: 'Ils sont peut-être verrouillés ou sur un disque en lecture seule.' });
+        if (problems.length > 0) {
+          notify({
+            tone: 'error',
+            title: `${formatCount(problems.length, 'fichier est resté en place', 'fichiers sont restés en place')}`,
+            description: TRASH_PROBLEMS.filter(([problem]) => problems.includes(problem))
+              .map(([, reason]) => reason)
+              .join(' '),
+          });
         }
         return done > 0;
       } catch (error) {

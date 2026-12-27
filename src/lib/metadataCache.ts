@@ -1,5 +1,5 @@
 import type { MediaItem, SourceFile } from '../types';
-import { basename, dirname, rootOf } from './paths';
+import { basename, dirname, isUnder, rootOf } from './paths';
 
 /**
  * Métadonnées déjà lues, gardées d'une session à l'autre (IndexedDB) : rouvrir un dossier ne relit
@@ -145,9 +145,9 @@ export async function readCachedUnder(prefix: string): Promise<Map<string, Cache
 
 /**
  * Met à jour les fiches d'un dossier : enregistre les nouvelles et efface celles des fichiers qui
- * n'y sont plus.
+ * n'y sont plus. Celles des sous-dossiers illisibles (`unreadable`) sont gardées.
  */
-export async function syncCachedUnder(prefix: string, fresh: CachedRecord[], keep: ReadonlySet<string>): Promise<void> {
+export async function syncCachedUnder(prefix: string, fresh: CachedRecord[], keep: ReadonlySet<string>, unreadable: readonly string[] = []): Promise<void> {
   const db = await openDatabase();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -159,7 +159,8 @@ export async function syncCachedUnder(prefix: string, fresh: CachedRecord[], kee
       cursor.onsuccess = () => {
         const current = cursor.result;
         if (!current) return;
-        if (!keep.has(String(current.primaryKey))) store.delete(current.primaryKey);
+        const key = String(current.primaryKey);
+        if (!keep.has(key) && !unreadable.some((dir) => isUnder(key, dir))) store.delete(current.primaryKey);
         current.continue();
       };
       transaction.oncomplete = () => resolve();

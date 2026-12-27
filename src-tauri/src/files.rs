@@ -5,11 +5,11 @@
 //! Par sécurité, l'interface ne peut lire ou modifier que des fichiers situés dans un dossier que
 //! l'utilisateur a lui-même ouvert (liste `AllowedRoots`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::UNIX_EPOCH;
@@ -92,8 +92,91 @@ fn is_package(name: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Présence du disque : « absent » ne doit jamais être pris pour « supprimé »
+// ---------------------------------------------------------------------------
+
+/// Dossier où macOS place les disques, cartes et clés branchés.
+const VOLUMES: &str = "/Volumes";
+
+/// Numéro du volume qui contient ce chemin (il change quand un autre disque prend sa place).
+#[cfg(unix)]
+fn device_of(path: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::metadata(path)?.dev())
+}
+
+#[cfg(not(unix))]
+fn device_of(path: &Path) -> io::Result<u64> {
+    fs::metadata(path).map(|_| 0)
+}
+
+/// Numéro du volume d'un dossier ouvert. Un disque débranché peut laisser derrière lui un dossier
+/// vide dans `volumes` : il est alors sur le disque du Mac, et compte comme absent.
+fn mounted_device(root: &Path, volumes: &Path) -> io::Result<u64> {
+    let device = device_of(root)?;
+    let under_volumes = root != volumes && root.starts_with(volumes);
+    if under_volumes && device_of(volumes).is_ok_and(|mac| mac == device) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "le disque n’est pas branché",
+        ));
+    }
+    Ok(device)
+}
+
+/// Le dossier est-il toujours là, sur le même volume ? Demandé quand des fichiers deviennent
+/// illisibles : si le disque est parti, ce ne sont pas les fichiers qui sont en cause.
+#[tauri::command]
+pub async fn folder_present(
+    roots: State<'_, AllowedRoots>,
+    path: String,
+    device: u64,
+) -> Result<bool, String> {
+    Ok(roots
+        .check(&path)
+        .ok()
+        .and_then(|root| mounted_device(&root, Path::new(VOLUMES)).ok())
+        .is_some_and(|current| current == device))
+}
+
+// ---------------------------------------------------------------------------
 // Lecture d'un dossier
 // ---------------------------------------------------------------------------
+
+/// Pourquoi un dossier n'a pas pu être lu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanProblem {
+    /// Dossier introuvable, ou disque débranché (même en cours de lecture).
+    Missing,
+    /// macOS refuse l'accès.
+    Denied,
+    NotFolder,
+    /// Erreur de lecture du disque.
+    Unreadable,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanError {
+    kind: ScanProblem,
+    message: String,
+}
+
+impl ScanError {
+    fn new(path: &Path, error: &io::Error) -> Self {
+        let kind = match error.kind() {
+            io::ErrorKind::NotFound => ScanProblem::Missing,
+            io::ErrorKind::PermissionDenied => ScanProblem::Denied,
+            io::ErrorKind::NotADirectory => ScanProblem::NotFolder,
+            _ => ScanProblem::Unreadable,
+        };
+        Self {
+            kind,
+            message: format!("{} : {error}", path.display()),
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,14 +193,40 @@ pub struct ScanResult {
     /// Chemin absolu réel du dossier.
     root: String,
     name: String,
+    /// Numéro du volume, à redonner à `folder_present`.
+    device: u64,
     files: Vec<ScannedFile>,
+    /// Sous-dossiers illisibles (chemins relatifs) : leur contenu est inconnu, pas supprimé.
+    unreadable: Vec<String>,
 }
 
-fn walk(dir: &Path, root: &Path, extensions: &HashSet<String>, out: &mut Vec<ScannedFile>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+/// Contenu direct d'un dossier : photos et vidéos, et sous-dossiers à parcourir.
+struct Listing {
+    files: Vec<(PathBuf, fs::Metadata)>,
+    folders: Vec<PathBuf>,
+    /// Faux si une partie du dossier n'a pas pu être lue.
+    complete: bool,
+}
+
+/// Liste un dossier. Si le disque est débranché à ce moment-là, la fermeture du dossier échoue, et
+/// la bibliothèque standard panique : cette panique devient ici une erreur de lecture. Le dossier
+/// est refermé avant de passer aux suivants, car deux paniques à la fois fermeraient l'application.
+fn list_folder(dir: &Path, extensions: &HashSet<String>) -> io::Result<Listing> {
+    std::panic::catch_unwind(|| read_entries(dir, extensions))
+        .unwrap_or_else(|_| Err(io::Error::other("le disque ne répond plus")))
+}
+
+fn read_entries(dir: &Path, extensions: &HashSet<String>) -> io::Result<Listing> {
+    let mut listing = Listing {
+        files: Vec::new(),
+        folders: Vec::new(),
+        complete: true,
     };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            listing.complete = false;
+            break;
+        };
         let name = entry.file_name();
         let name = name.to_string_lossy();
         // Fichiers cachés, dont les « ._IMG_0001.JPG » créés par macOS sur les disques externes.
@@ -125,13 +234,13 @@ fn walk(dir: &Path, root: &Path, extensions: &HashSet<String>, out: &mut Vec<Sca
             continue;
         }
         // Les liens symboliques sont ignorés : ils pourraient mener hors du dossier ou en boucle.
-        let Ok(file_type) = entry.file_type() else {
+        let Some(file_type) = unless_deleted(entry.file_type(), &mut listing.complete) else {
             continue;
         };
         let path = entry.path();
         if file_type.is_dir() {
             if !is_package(&name) {
-                walk(&path, root, extensions, out);
+                listing.folders.push(path);
             }
             continue;
         }
@@ -145,18 +254,99 @@ fn walk(dir: &Path, root: &Path, extensions: &HashSet<String>, out: &mut Vec<Sca
         if !extensions.contains(&extension) {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        let Ok(rel) = path.strip_prefix(root) else {
-            continue;
-        };
-        out.push(ScannedFile {
-            rel: to_slash_path(rel),
-            size: metadata.len(),
-            modified: modified_ms(&metadata),
-        });
+        if let Some(metadata) = unless_deleted(entry.metadata(), &mut listing.complete) {
+            listing.files.push((path, metadata));
+        }
     }
+    Ok(listing)
+}
+
+/// Parcourt `dir`. Une erreur signifie que `dir` n'a pas pu être lu. Un dossier lu en partie
+/// seulement est noté dans `unreadable` (chemin vide pour `root`), et le parcours continue.
+fn walk(
+    dir: &Path,
+    root: &Path,
+    extensions: &HashSet<String>,
+    out: &mut Vec<ScannedFile>,
+    unreadable: &mut Vec<String>,
+) -> io::Result<()> {
+    let listing = list_folder(dir, extensions)?;
+    if !listing.complete {
+        note_unreadable(dir, root, unreadable);
+    }
+    for (path, metadata) in listing.files {
+        if let Ok(rel) = path.strip_prefix(root) {
+            out.push(ScannedFile {
+                rel: to_slash_path(rel),
+                size: metadata.len(),
+                modified: modified_ms(&metadata),
+            });
+        }
+    }
+    for folder in listing.folders {
+        let mut readable = true;
+        let walked = walk(&folder, root, extensions, out, unreadable);
+        unless_deleted(walked, &mut readable);
+        if !readable {
+            note_unreadable(&folder, root, unreadable);
+        }
+    }
+    Ok(())
+}
+
+fn note_unreadable(dir: &Path, root: &Path, unreadable: &mut Vec<String>) {
+    if let Ok(rel) = dir.strip_prefix(root) {
+        unreadable.push(to_slash_path(rel));
+    }
+}
+
+/// Un élément supprimé pendant le parcours est simplement absent ; toute autre erreur met
+/// `readable` à faux. Si c'est le disque qui est parti, `read_folder` le voit à la fin.
+fn unless_deleted<T>(result: io::Result<T>, readable: &mut bool) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                *readable = false;
+            }
+            None
+        }
+    }
+}
+
+/// Lit un dossier et ses sous-dossiers. La liste n'est rendue que si le disque est resté branché du
+/// début à la fin : une liste incomplète ferait croire que des photos ont été supprimées.
+fn read_folder(
+    path: &Path,
+    volumes: &Path,
+    extensions: &HashSet<String>,
+) -> Result<ScanResult, ScanError> {
+    let failed = |error: io::Error| ScanError::new(path, &error);
+    let root = fs::canonicalize(path).map_err(failed)?;
+    let device = mounted_device(&root, volumes).map_err(failed)?;
+    let mut files = Vec::new();
+    let mut unreadable = Vec::new();
+    let walked = walk(&root, &root, extensions, &mut files, &mut unreadable);
+    // Le disque d'abord : débranché, il explique toutes les autres erreurs.
+    if mounted_device(&root, volumes).map_err(failed)? != device {
+        return Err(failed(io::Error::new(
+            io::ErrorKind::NotFound,
+            "le disque a changé pendant la lecture",
+        )));
+    }
+    walked.map_err(failed)?;
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+    Ok(ScanResult {
+        root: root.to_string_lossy().into_owned(),
+        name,
+        device,
+        files,
+        unreadable,
+    })
 }
 
 #[tauri::command]
@@ -165,40 +355,27 @@ pub async fn scan_folder(
     roots: State<'_, AllowedRoots>,
     path: String,
     extensions: Vec<String>,
-) -> Result<ScanResult, String> {
-    let root = fs::canonicalize(&path).map_err(|error| format!("{path} : {error}"))?;
-    if !root.is_dir() {
-        return Err(format!("{path} n’est pas un dossier"));
-    }
+) -> Result<ScanResult, ScanError> {
     let extensions: HashSet<String> = extensions
         .into_iter()
         .map(|extension| extension.to_lowercase())
         .collect();
-
-    let walk_root = root.clone();
-    let mut files = tauri::async_runtime::spawn_blocking(move || {
-        let mut out = Vec::new();
-        walk(&walk_root, &walk_root, &extensions, &mut out);
-        out
+    let unexpected = |message: String| ScanError {
+        kind: ScanProblem::Unreadable,
+        message,
+    };
+    let scan = tauri::async_runtime::spawn_blocking(move || {
+        read_folder(Path::new(&path), Path::new(VOLUMES), &extensions)
     })
     .await
-    .map_err(|error| error.to_string())?;
-    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    .map_err(|error| unexpected(error.to_string()))??;
 
-    roots.allow(&root);
+    let root = Path::new(&scan.root);
+    roots.allow(root);
     app.asset_protocol_scope()
-        .allow_directory(&root, true)
-        .map_err(|error| error.to_string())?;
-
-    let name = root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.to_string_lossy().into_owned());
-    Ok(ScanResult {
-        root: root.to_string_lossy().into_owned(),
-        name,
-        files,
-    })
+        .allow_directory(root, true)
+        .map_err(|error| unexpected(error.to_string()))?;
+    Ok(scan)
 }
 
 // ---------------------------------------------------------------------------
@@ -228,11 +405,48 @@ pub async fn read_file_range(
 // Corbeille du Mac
 // ---------------------------------------------------------------------------
 
+/// Fichier à mettre à la Corbeille, tel que MetaMap l'a lu.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashRequest {
+    path: String,
+    size: u64,
+    modified: f64,
+}
+
+/// Pourquoi un fichier est resté en place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrashProblem {
+    /// Fichier ou disque absent.
+    Missing,
+    /// Un autre fichier se trouve à cette adresse (autre carte du même nom, fichier modifié).
+    Changed,
+    /// Refusé par macOS : fichier verrouillé, disque en lecture seule ou sans Corbeille.
+    Refused,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashOutcome {
     path: String,
-    error: Option<String>,
+    problem: Option<TrashProblem>,
+    message: Option<String>,
+}
+
+/// Vérifie que le fichier est toujours celui que MetaMap a lu (même taille, même date) : deux
+/// cartes d'appareil photo portent souvent les mêmes noms de disque et de fichiers.
+fn check_unchanged(path: &Path, size: u64, modified: f64) -> Result<(), (TrashProblem, String)> {
+    let metadata =
+        fs::metadata(path).map_err(|error| (TrashProblem::Missing, error.to_string()))?;
+    if metadata.len() == size && modified_ms(&metadata) == modified {
+        Ok(())
+    } else {
+        Err((
+            TrashProblem::Changed,
+            "le fichier a changé depuis sa lecture".into(),
+        ))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -252,16 +466,24 @@ fn trash_item(_path: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn move_to_trash(
     roots: State<'_, AllowedRoots>,
-    paths: Vec<String>,
+    files: Vec<TrashRequest>,
 ) -> Result<Vec<TrashOutcome>, String> {
-    Ok(paths
+    Ok(files
         .into_iter()
-        .map(|path| {
-            let error = roots
-                .check(&path)
-                .and_then(|canonical| trash_item(&canonical))
-                .err();
-            TrashOutcome { path, error }
+        .map(|file| {
+            let moved = roots
+                .check(&file.path)
+                .map_err(|message| (TrashProblem::Missing, message))
+                .and_then(|canonical| {
+                    check_unchanged(&canonical, file.size, file.modified)?;
+                    trash_item(&canonical).map_err(|message| (TrashProblem::Refused, message))
+                });
+            let (problem, message) = moved.err().unzip();
+            TrashOutcome {
+                path: file.path,
+                problem,
+                message,
+            }
         })
         .collect())
 }
@@ -498,10 +720,147 @@ pub async fn save_text_file(
 mod tests {
     use super::*;
 
+    /// Dossier d'essai vide, au chemin réel (/var est un lien sur Mac).
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("metamap-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    fn jpg() -> HashSet<String> {
+        HashSet::from(["jpg".to_string()])
+    }
+
+    fn rels(scan: &ScanResult) -> Vec<&str> {
+        scan.files.iter().map(|file| file.rel.as_str()).collect()
+    }
+
+    fn problem(result: Result<ScanResult, ScanError>) -> ScanProblem {
+        result.err().expect("lecture refusée attendue").kind
+    }
+
+    #[test]
+    fn reads_a_folder() {
+        let dir = temp_dir("lecture");
+        fs::create_dir_all(dir.join("2024")).unwrap();
+        fs::write(dir.join("2024/a.JPG"), b"a").unwrap();
+        fs::write(dir.join("b.jpg"), b"bb").unwrap();
+        fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let scan = read_folder(&dir, Path::new(VOLUMES), &jpg()).unwrap();
+        assert_eq!(rels(&scan), ["2024/a.JPG", "b.jpg"]);
+        assert!(scan.unreadable.is_empty());
+        assert_eq!(scan.device, device_of(&dir).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tells_missing_from_not_a_folder() {
+        let dir = temp_dir("absent");
+        let volumes = Path::new(VOLUMES);
+        fs::write(dir.join("a.jpg"), b"a").unwrap();
+        assert_eq!(
+            problem(read_folder(&dir.join("parti"), volumes, &jpg())),
+            ScanProblem::Missing
+        );
+        assert_eq!(
+            problem(read_folder(&dir.join("a.jpg"), volumes, &jpg())),
+            ScanProblem::NotFolder
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Disque débranché : le dossier vide resté dans /Volumes n'est pas un disque vidé.
+    #[test]
+    fn a_folder_left_by_an_unplugged_disk_is_missing() {
+        let volumes = temp_dir("volumes");
+        let left = volumes.join("Photos");
+        fs::create_dir_all(&left).unwrap();
+        assert_eq!(
+            problem(read_folder(&left, &volumes, &jpg())),
+            ScanProblem::Missing
+        );
+        // Ailleurs, le même dossier vide est bien un dossier vide.
+        let scan = read_folder(&left, Path::new(VOLUMES), &jpg()).unwrap();
+        assert!(scan.files.is_empty());
+        fs::remove_dir_all(&volumes).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_folder_is_not_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = temp_dir("refus");
+        let private = dir.join("Privé");
+        fs::create_dir_all(&private).unwrap();
+        fs::write(dir.join("a.jpg"), b"a").unwrap();
+        fs::write(private.join("b.jpg"), b"b").unwrap();
+
+        // Un sous-dossier refusé est signalé, sans empêcher de lire le reste.
+        lock(&private, 0o000);
+        let scan = read_folder(&dir, Path::new(VOLUMES), &jpg()).unwrap();
+        assert_eq!(rels(&scan), ["a.jpg"]);
+        assert_eq!(scan.unreadable, ["Privé"]);
+        // Le dossier ouvert lui-même refusé : c'est une erreur, pas un dossier vide.
+        assert_eq!(
+            problem(read_folder(&private, Path::new(VOLUMES), &jpg())),
+            ScanProblem::Denied
+        );
+        lock(&private, 0o755);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_file_that_was_read_goes_to_the_trash() {
+        let dir = temp_dir("corbeille");
+        let path = dir.join("IMG_0001.jpg");
+        fs::write(&path, b"carte A").unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        let (size, modified) = (metadata.len(), modified_ms(&metadata));
+        assert!(check_unchanged(&path, size, modified).is_ok());
+        let refused = |size, modified| check_unchanged(&path, size, modified).unwrap_err().0;
+        assert_eq!(refused(size + 1, modified), TrashProblem::Changed);
+        assert_eq!(refused(size, modified - 1000.0), TrashProblem::Changed);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(refused(size, modified), TrashProblem::Missing);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Essai sur un vrai volume : ouvre `METAMAP_VOLUME`, attend qu'il soit débranché, puis le relit.
+    /// `METAMAP_VOLUME=/Volumes/Essai cargo test --lib debranchement -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn debranchement() {
+        let volume = PathBuf::from(std::env::var("METAMAP_VOLUME").expect("METAMAP_VOLUME"));
+        let scan = read_folder(&volume, Path::new(VOLUMES), &jpg()).unwrap();
+        println!("branché : {} fichiers", scan.files.len());
+        assert_ne!(scan.device, device_of(Path::new(VOLUMES)).unwrap());
+        // Relu sans arrêt : chaque lecture est complète, ou signale l'absence ; jamais entre les deux.
+        let started = std::time::Instant::now();
+        let mut complete = 0;
+        loop {
+            match read_folder(&volume, Path::new(VOLUMES), &jpg()) {
+                Ok(again) => {
+                    assert_eq!(again.files.len(), scan.files.len(), "liste incomplète");
+                    assert!(again.unreadable.is_empty(), "{:?}", again.unreadable);
+                    complete += 1;
+                }
+                Err(error) => {
+                    println!("après {complete} lectures : {error:?}");
+                    assert_eq!(error.kind, ScanProblem::Missing);
+                    break;
+                }
+            }
+            assert!(started.elapsed().as_secs() < 60, "jamais débranché");
+        }
+    }
+
     #[test]
     fn hashes_file_contents() {
-        let dir = std::env::temp_dir().join(format!("metamap-empreinte-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("empreinte");
         let path = dir.join("abc.txt");
         fs::write(&path, b"abc").unwrap();
         assert_eq!(

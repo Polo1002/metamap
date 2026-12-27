@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
-import type { Album } from '../../types';
+import type { Album, MediaItem } from '../../types';
+import { keepMarks, matchesMark, renameMarks, validateMarks, withMarks, type FileMarks } from '../../lib/fileMarks';
 import { formatCount } from '../../lib/format';
 import { renamePrefix } from '../../lib/linkedFolders';
 import { renamePlaceIds, snapshotPlaces, validateManualPlaces, withPlaces, type ManualPlace, type ManualPlaces } from '../../lib/manualPlaces';
@@ -40,32 +41,48 @@ interface CollectionsOptions {
   record: RecordUndo;
   undoEntry: (entry: UndoEntry) => boolean;
   notifyRef: RefObject<(toast: ToastInput) => void>;
+  /** Éléments lus dans les dossiers, et leur valeur courante pour les actions. */
+  items: MediaItem[];
+  itemsRef: RefObject<MediaItem[]>;
 }
 
-export function useCollections({ record, undoEntry, notifyRef }: CollectionsOptions) {
+export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }: CollectionsOptions) {
   const [favoriteList, setFavoriteList] = usePersistentState('favorites', loadIdList('favorites'));
   const [trashList, setTrashList] = usePersistentState('trash', loadIdList('trash'));
+  // Quel fichier était visé par chaque entrée de la corbeille (voir lib/fileMarks.ts).
+  const [trashMarks, setTrashMarks] = usePersistentState<FileMarks>('trashMarks', () =>
+    keepMarks(readStored('trashMarks', {}, validateMarks), new Set(readStored<string[]>('trash', [], isStringArray))),
+  );
   const [hiddenList, setHiddenList] = usePersistentState('hidden', loadIdList('hidden'));
   const [albums, setAlbums] = usePersistentState<Album[]>('albums', () => readStored('albums', [], validateAlbums));
   const [manualPlaces, setManualPlaces] = usePersistentState<ManualPlaces>('manualPlaces', () => readStored('manualPlaces', {}, validateManualPlaces));
 
   const favorites = useMemo(() => new Set(favoriteList), [favoriteList]);
-  const trash = useMemo(() => new Set(trashList), [trashList]);
+  /** Sans les éléments qui ne sont pas le fichier mis à la corbeille (autre carte, mêmes noms). */
+  const trash = useMemo(() => {
+    const ids = new Set(trashList);
+    for (const item of items) {
+      if (ids.has(item.id) && trashMarks[item.id] && !matchesMark(item, trashMarks[item.id])) ids.delete(item.id);
+    }
+    return ids;
+  }, [items, trashList, trashMarks]);
   const hidden = useMemo(() => new Set(hiddenList), [hiddenList]);
 
   // Valeurs courantes lues par les actions pour savoir ce qu'elles changent (et donc quoi annuler).
   const favoritesRef = useRef(favorites);
   const trashRef = useRef(trash);
+  const marksRef = useRef(trashMarks);
   const hiddenRef = useRef(hiddenList);
   const albumsRef = useRef(albums);
   const placesRef = useRef(manualPlaces);
   useEffect(() => {
     favoritesRef.current = favorites;
     trashRef.current = trash;
+    marksRef.current = trashMarks;
     hiddenRef.current = hiddenList;
     albumsRef.current = albums;
     placesRef.current = manualPlaces;
-  }, [favorites, trash, hiddenList, albums, manualPlaces]);
+  }, [favorites, trash, trashMarks, hiddenList, albums, manualPlaces]);
 
   /** Dossier renommé dans la bibliothèque : ses identifiants changent partout. */
   const renameIds = useCallback(
@@ -73,11 +90,21 @@ export function useCollections({ record, undoEntry, notifyRef }: CollectionsOpti
       const rename = (list: string[]) => list.map((id) => renamePrefix(id, from, to));
       setFavoriteList(rename);
       setTrashList(rename);
+      setTrashMarks((previous) => renameMarks(previous, (id) => renamePrefix(id, from, to)));
       setHiddenList(rename);
       setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: rename(album.mediaIds) })));
       setManualPlaces((previous) => renamePlaceIds(previous, (id) => renamePrefix(id, from, to)));
     },
-    [setAlbums, setFavoriteList, setHiddenList, setManualPlaces, setTrashList],
+    [setAlbums, setFavoriteList, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
+  );
+
+  /** Entrées de la corbeille d'avant les repères : le premier fichier trouvé à cet endroit fait foi. */
+  const markTrashed = useCallback(
+    (found: readonly MediaItem[]) => {
+      const unmarked = found.filter((item) => trashRef.current.has(item.id) && !marksRef.current[item.id]);
+      setTrashMarks((previous) => withMarks(previous, unmarked));
+    },
+    [setTrashMarks],
   );
 
   /** Fichiers partis du disque (Corbeille du Mac) : on les oublie partout. */
@@ -85,12 +112,13 @@ export function useCollections({ record, undoEntry, notifyRef }: CollectionsOpti
     (ids: ReadonlySet<string>) => {
       const purge = (list: string[]) => list.filter((id) => !ids.has(id));
       setTrashList(purge);
+      setTrashMarks((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))));
       setFavoriteList(purge);
       setHiddenList(purge);
       setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: purge(album.mediaIds) })));
       setManualPlaces((previous) => withPlaces(previous, [...ids].map((id) => [id, null])));
     },
-    [setAlbums, setFavoriteList, setHiddenList, setManualPlaces, setTrashList],
+    [setAlbums, setFavoriteList, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
   );
 
   // -------------------------------------------------------------------------
@@ -111,6 +139,9 @@ export function useCollections({ record, undoEntry, notifyRef }: CollectionsOpti
     (ids: string[]) => {
       const added = ids.filter((id) => !trashRef.current.has(id));
       if (added.length === 0) return;
+      const wanted = new Set(added);
+      const files = itemsRef.current.filter((item) => wanted.has(item.id));
+      setTrashMarks((previous) => withMarks(previous, files));
       setTrashList((previous) => union(previous, added));
       const entry = record(`Mise à la corbeille de ${formatCount(added.length, 'élément')}`, () => setTrashList((previous) => without(previous, added)));
       notifyRef.current({
@@ -119,7 +150,7 @@ export function useCollections({ record, undoEntry, notifyRef }: CollectionsOpti
         action: { label: 'Annuler', onClick: () => undoEntry(entry) },
       });
     },
-    [notifyRef, record, setTrashList, undoEntry],
+    [itemsRef, notifyRef, record, setTrashList, setTrashMarks, undoEntry],
   );
 
   /** Version web : on ne peut pas supprimer de fichier, on les masque pour de bon. */
@@ -259,6 +290,7 @@ export function useCollections({ record, undoEntry, notifyRef }: CollectionsOpti
     manualPlaces,
     renameIds,
     purgeIds,
+    markTrashed,
     moveToTrash,
     restore,
     hidePermanently,

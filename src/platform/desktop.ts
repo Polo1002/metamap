@@ -25,7 +25,20 @@ export interface ScanResult {
   /** Chemin absolu réel du dossier. */
   root: string;
   name: string;
+  /** Numéro du volume, à redonner à `folderPresent`. */
+  device: number;
   files: ScannedFile[];
+  /** Sous-dossiers illisibles (chemins relatifs, vide pour le dossier lui-même) : contenu inconnu, pas supprimé. */
+  unreadable: string[];
+}
+
+/** missing : dossier ou disque absent ; denied : refusé par macOS ; unreadable : erreur de lecture. */
+export type ScanProblem = 'missing' | 'denied' | 'notFolder' | 'unreadable';
+
+/** Pourquoi `scanFolder` a échoué. */
+export function scanProblemOf(error: unknown): ScanProblem {
+  const kind = (error as { kind?: unknown } | null)?.kind;
+  return kind === 'missing' || kind === 'denied' || kind === 'notFolder' ? kind : 'unreadable';
 }
 
 export interface WrittenFile {
@@ -68,9 +81,26 @@ export function scanFolder(path: string): Promise<ScanResult> {
   return invoke<ScanResult>('scan_folder', { path, extensions: MEDIA_EXTENSIONS });
 }
 
-/** Met les fichiers dans la Corbeille du Mac. Renvoie, pour chaque chemin, l'erreur éventuelle. */
-export function moveToMacTrash(paths: string[]): Promise<Array<{ path: string; error: string | null }>> {
-  return invoke('move_to_trash', { paths });
+/** Le dossier est-il toujours là, sur le même volume (`device` donné par `scanFolder`) ? */
+export function folderPresent(path: string, device: number): Promise<boolean> {
+  return invoke<boolean>('folder_present', { path, device });
+}
+
+/** missing : fichier ou disque absent ; changed : ce n'est plus le fichier lu ; refused : refusé par macOS. */
+export type TrashProblem = 'missing' | 'changed' | 'refused';
+
+export interface TrashOutcome {
+  path: string;
+  problem: TrashProblem | null;
+  message: string | null;
+}
+
+/**
+ * Met les fichiers dans la Corbeille du Mac. Chacun n'y va que s'il est toujours celui que MetaMap a
+ * lu (même taille, même date) ; sinon il reste en place et `problem` dit pourquoi.
+ */
+export function moveToMacTrash(files: Array<{ path: string; size: number; modified: number }>): Promise<TrashOutcome[]> {
+  return invoke('move_to_trash', { files });
 }
 
 /** Enregistre une copie dans le dossier du fichier d'origine, sans jamais écraser un fichier. */
