@@ -175,7 +175,7 @@ export default function FoldersView({
     <div className="mx-auto max-w-4xl px-4 pt-2 pb-16 sm:px-6">
       <p className="mb-6 max-w-[64ch] leading-relaxed text-muted">
         {isDesktopApp
-          ? 'MetaMap rouvre ces dossiers à chaque lancement et ne relit que les fichiers ajoutés ou modifiés. Masquez un sous-dossier pour le retirer de la galerie et de la carte sans toucher aux fichiers.'
+          ? 'MetaMap rouvre ces dossiers à chaque lancement et ne relit que les fichiers ajoutés ou modifiés. Masquez un sous-dossier pour le retirer de la galerie et de la carte sans toucher aux fichiers. Le dossier Bibliothèque de macOS (Library), réservé aux applications, n’est pas lu : ajoutez à part iCloud Drive ou Google Drive, qui s’y trouvent.'
           : 'Masquez un dossier pour le retirer de la galerie et de la carte sans le décharger. Pour prendre en compte des fichiers ajoutés ou supprimés sur le disque, ouvrez à nouveau le dossier : seuls les changements sont relus.'}
       </p>
 

@@ -91,6 +91,54 @@ fn is_package(name: &str) -> bool {
     })
 }
 
+/// Nom des dossiers où macOS range les données de MetaMap (vignettes, bibliothèque, sauvegardes),
+/// et début du nom de ceux de sa copie d'essai.
+const OWN_FOLDER: &str = "com.polo1002.metamap";
+
+/// Dossier de MetaMap : lire ses propres vignettes en fabriquerait de nouvelles, sans fin.
+fn is_own_folder(name: &str) -> bool {
+    name.strip_prefix(OWN_FOLDER)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Dossier « Bibliothèque » de macOS, d'un utilisateur, du Mac ou d'une copie d'un autre Mac : les
+/// applications y gardent leurs fichiers. Un dossier de photos nommé « Library » n'en est pas un.
+fn is_system_library(dir: &Path, name: &str) -> bool {
+    name == "Library"
+        && ["Application Support", "Preferences"]
+            .iter()
+            .all(|expected| dir.join(expected).is_dir())
+}
+
+/// Sous-dossier à ne pas parcourir : caché, paquet, ou réservé à macOS et aux applications.
+fn skips_folder(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().map(|name| name.to_string_lossy()) else {
+        return false;
+    };
+    name.starts_with('.')
+        || is_package(&name)
+        || is_own_folder(&name)
+        || is_system_library(dir, &name)
+}
+
+/// La lecture de `root` saute-t-elle `folder`, ou un des dossiers qui y mènent ? `root` lui-même ne
+/// compte pas : un dossier que l'utilisateur ouvre exprès est toujours lu.
+pub fn is_skipped(root: &Path, folder: &Path) -> bool {
+    folder.starts_with(root)
+        && folder
+            .ancestors()
+            .take_while(|dir| *dir != root)
+            .any(skips_folder)
+}
+
+/// Lire `root` lit-il aussi `path` ? Sinon (iCloud Drive ou Google Drive, rangés dans
+/// « Bibliothèque »), ce dossier est suivi à part.
+#[tauri::command]
+pub async fn folder_covers(root: String, path: String) -> bool {
+    let (root, path) = (Path::new(&root), Path::new(&path));
+    path.starts_with(root) && !is_skipped(root, path)
+}
+
 // ---------------------------------------------------------------------------
 // Présence du disque : « absent » ne doit jamais être pris pour « supprimé »
 // ---------------------------------------------------------------------------
@@ -239,7 +287,7 @@ fn read_entries(dir: &Path, extensions: &HashSet<String>) -> io::Result<Listing>
         };
         let path = entry.path();
         if file_type.is_dir() {
-            if !is_package(&name) {
+            if !skips_folder(&path) {
                 listing.folders.push(path);
             }
             continue;
@@ -326,7 +374,14 @@ fn read_folder(
     let device = mounted_device(&root, volumes).map_err(failed)?;
     let mut files = Vec::new();
     let mut unreadable = Vec::new();
-    let walked = walk(&root, &root, extensions, &mut files, &mut unreadable);
+    let own = root
+        .iter()
+        .any(|name| is_own_folder(&name.to_string_lossy()));
+    let walked = if own {
+        Ok(())
+    } else {
+        walk(&root, &root, extensions, &mut files, &mut unreadable)
+    };
     // Le disque d'abord : débranché, il explique toutes les autres erreurs.
     if mounted_device(&root, volumes).map_err(failed)? != device {
         return Err(failed(io::Error::new(
@@ -768,6 +823,48 @@ mod tests {
             ScanProblem::NotFolder
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Dossier personnel suivi en entier : ni les fichiers des applications, ni les vignettes de
+    /// MetaMap (elle en fabriquerait des vignettes, sans fin).
+    #[test]
+    fn a_home_folder_is_read_without_its_library() {
+        let home = temp_dir("maison");
+        let volumes = Path::new(VOLUMES);
+        let thumbnails = "Library/Caches/com.polo1002.metamap/thumbnails/0a";
+        let drive = "Library/CloudStorage/Drive/Photos";
+        for folder in [
+            "Library/Application Support/Autre",
+            "Library/Preferences",
+            thumbnails,
+            drive,
+            "Images/Library",
+            "Sauvegarde/com.polo1002.metamap.mesures",
+        ] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+            fs::write(home.join(folder).join("a.jpg"), b"a").unwrap();
+        }
+        // Un dossier de photos nommé « Library » est lu comme les autres.
+        let scan = read_folder(&home, volumes, &jpg()).unwrap();
+        assert_eq!(rels(&scan), ["Images/Library/a.jpg"]);
+        assert!(scan.unreadable.is_empty());
+
+        // Un dossier de « Bibliothèque » ouvert exprès est lu, sauf ceux de MetaMap.
+        assert_eq!(
+            rels(&read_folder(&home.join(drive), volumes, &jpg()).unwrap()),
+            ["a.jpg"]
+        );
+        for own in ["Library/Caches", thumbnails] {
+            let scan = read_folder(&home.join(own), volumes, &jpg()).unwrap();
+            assert!(scan.files.is_empty(), "{own}");
+        }
+
+        // La même règle sert à suivre à part un dossier que le dossier personnel ne lit pas.
+        assert!(is_skipped(&home, &home.join(drive)));
+        assert!(!is_skipped(&home, &home.join("Images/Library")));
+        assert!(!is_skipped(&home.join(drive), &home.join(drive)));
+        assert!(!is_skipped(&home, &home));
+        fs::remove_dir_all(&home).unwrap();
     }
 
     /// Disque débranché : le dossier vide resté dans /Volumes n'est pas un disque vidé.

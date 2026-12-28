@@ -4,7 +4,7 @@ import { groupByRoot, isMediaSource } from '../lib/files';
 import { formatCount } from '../lib/format';
 import { indexSources } from '../lib/indexing';
 import { keepUnreadable, planFolderImport, planImport, sortItems, type ImportPlan } from '../lib/library';
-import { hidesDir, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
+import { hidesDir, placeFolder, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
 import { applyManualPlaces } from '../lib/manualPlaces';
 import { extractMetadata } from '../lib/metadata';
 import { cacheKeyOf, deleteCached, readCachedUnder, syncCachedUnder, type CachedRecord } from '../lib/metadataCache';
@@ -13,6 +13,7 @@ import { isStringArray, usePersistentState, readStored } from '../lib/storage';
 import { afterNextPaint, perfRecord, perfTimer } from '../lib/perf';
 import { forgetFailedThumbnails, releaseThumbnails } from '../lib/thumbnails';
 import {
+  folderCovers,
   folderPresent,
   isDesktopApp,
   launchPaths,
@@ -330,16 +331,13 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
       const current = foldersRef.current;
       const root = scan.root;
-      const owner = current.find((folder) => root === folder.path || root.startsWith(`${folder.path}/`));
+      const { owner, absorbed, separate } = await placeFolder(root, current, folderCovers);
       let label: string;
       let dir: string;
-      // Dossiers déjà suivis qui se trouvent à l'intérieur du nouveau : ils deviennent ses sous-dossiers.
-      let absorbed: LinkedFolder[] = [];
       if (owner) {
         label = owner.label;
         dir = root === owner.path ? owner.label : `${owner.label}/${root.slice(owner.path.length + 1)}`;
       } else {
-        absorbed = current.filter((folder) => folder.path.startsWith(`${root}/`));
         const taken = new Set(current.filter((folder) => !absorbed.includes(folder)).map((folder) => folder.label));
         label = uniqueLabel(scan.name, root, taken);
         dir = label;
@@ -388,7 +386,8 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
       const result = await indexPlan(plan, `${root}/`, {
         extraReplacedDirs: absorbed.map((folder) => folder.label),
-        unreadable: scan.unreadable.map((rel) => under(root, rel)),
+        // Les informations déjà lues d'un dossier suivi à part restent aussi en mémoire.
+        unreadable: [...scan.unreadable.map((rel) => under(root, rel)), ...separate.map((folder) => folder.path)],
         present: () => folderPresent(root, scan.device).catch(() => true),
       });
       if (result === 'lost') {

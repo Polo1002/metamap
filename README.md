@@ -93,7 +93,7 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), **Édition > Annuler** (⌘Z, qui défait la dernière action ou la saisie dans un champ), **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−) et **Aide > Palette de commandes** (⌘K) et **Raccourcis clavier**.
 - Glisser-déposer de dossiers depuis le Finder ; un dossier peut aussi être passé au lancement : `open -a MetaMap --args ~/Images/Vacances`.
 
-Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus.
+Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus. Le dossier Bibliothèque (`Library`), où les applications gardent leurs fichiers, et les dossiers de MetaMap elle-même ne le sont pas non plus : on peut suivre tout son dossier personnel. iCloud Drive et Google Drive se trouvent dans Bibliothèque : ajoutez-les à part, ils sont alors suivis comme les autres.
 
 ### Première ouverture sur Mac
 

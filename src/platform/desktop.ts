@@ -86,6 +86,14 @@ export function folderPresent(path: string, device: number): Promise<boolean> {
   return invoke<boolean>('folder_present', { path, device });
 }
 
+/**
+ * Lire `root` lit-il aussi le dossier `path` ? Non s'il est dans une partie que MetaMap saute, comme
+ * le dossier « Bibliothèque » de macOS, où se trouvent iCloud Drive et Google Drive.
+ */
+export function folderCovers(root: string, path: string): Promise<boolean> {
+  return invoke<boolean>('folder_covers', { root, path });
+}
+
 /** missing : fichier ou disque absent ; changed : ce n'est plus le fichier lu ; refused : refusé par macOS. */
 export type TrashProblem = 'missing' | 'changed' | 'refused';
 
