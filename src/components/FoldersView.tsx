@@ -8,7 +8,7 @@ import { cn } from '../lib/utils';
 import { EmptyView } from './EmptyStates';
 import { Button } from './ui/Button';
 import { Switch } from './ui/Switch';
-import type { LinkedFolder } from '../hooks/useLibrary';
+import type { FolderProblem, LinkedFolder } from '../hooks/useLibrary';
 import { isDesktopApp } from '../platform/desktop';
 
 interface FoldersViewProps {
@@ -19,7 +19,7 @@ interface FoldersViewProps {
   onAddFolder: () => void;
   /** Application Mac : dossiers suivis sur le disque. */
   folders?: LinkedFolder[];
-  missing?: ReadonlySet<string>;
+  missing?: ReadonlyMap<string, FolderProblem>;
   onRefreshFolder?: (path: string) => void;
   onRevealFolder?: (path: string) => void;
   onForgetFolder?: (path: string) => void;
@@ -88,13 +88,19 @@ function FolderRow({
   );
 }
 
-function MissingFolders({ folders, onForget }: { folders: LinkedFolder[]; onForget?: (path: string) => void }) {
+const PROBLEM_REASONS: Record<FolderProblem, string> = {
+  missing: 'Introuvable : le disque est peut-être débranché.',
+  denied: 'Accès refusé par macOS : autorisez MetaMap dans Réglages Système > Confidentialité et sécurité > Fichiers et dossiers.',
+  unreadable: 'Erreur de lecture : vérifiez le disque.',
+};
+
+function MissingFolders({ folders, missing, onForget }: { folders: LinkedFolder[]; missing?: ReadonlyMap<string, FolderProblem>; onForget?: (path: string) => void }) {
   if (folders.length === 0) return null;
   return (
     <section className="rounded-2xl border border-danger/30 bg-danger-soft/40 px-5 py-4">
-      <h2 className="font-display text-lg font-semibold tracking-tight">{folders.length > 1 ? 'Dossiers introuvables' : 'Dossier introuvable'}</h2>
+      <h2 className="font-display text-lg font-semibold tracking-tight">{folders.length > 1 ? 'Dossiers non lus' : 'Dossier non lu'}</h2>
       <p className="mt-1 max-w-[64ch] text-sm leading-relaxed text-muted">
-        Ils sont peut-être sur un disque débranché. Rebranchez-le puis relancez MetaMap, ou arrêtez de les suivre.
+        Vos favoris, albums et lieux sont conservés. Une fois le problème réglé, actualisez les dossiers (⌘R), ou arrêtez de les suivre.
       </p>
       <ul className="mt-3 flex flex-col gap-2">
         {folders.map((folder) => (
@@ -103,6 +109,7 @@ function MissingFolders({ folders, onForget }: { folders: LinkedFolder[]; onForg
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{folder.label}</p>
               <p className="truncate text-sm text-muted">{folder.path}</p>
+              <p className="text-sm text-muted">{PROBLEM_REASONS[missing?.get(folder.path) ?? 'missing']}</p>
             </div>
             <Button size="sm" variant="ghost" onClick={() => onForget?.(folder.path)}>
               Ne plus suivre
@@ -143,7 +150,7 @@ export default function FoldersView({
   if (tree.length === 0 && missingFolders.length > 0) {
     return (
       <div className="mx-auto max-w-4xl px-4 pt-2 pb-16 sm:px-6">
-        <MissingFolders folders={missingFolders} onForget={onForgetFolder} />
+        <MissingFolders folders={missingFolders} missing={missing} onForget={onForgetFolder} />
       </div>
     );
   }
@@ -168,12 +175,12 @@ export default function FoldersView({
     <div className="mx-auto max-w-4xl px-4 pt-2 pb-16 sm:px-6">
       <p className="mb-6 max-w-[64ch] leading-relaxed text-muted">
         {isDesktopApp
-          ? 'MetaMap rouvre ces dossiers à chaque lancement et ne relit que les fichiers ajoutés ou modifiés. Masquez un sous-dossier pour le retirer de la galerie et de la carte sans toucher aux fichiers.'
+          ? 'MetaMap rouvre ces dossiers à chaque lancement et ne relit que les fichiers ajoutés ou modifiés. Masquez un sous-dossier pour le retirer de la galerie et de la carte sans toucher aux fichiers. Le dossier Bibliothèque de macOS (Library), réservé aux applications, n’est pas lu : ajoutez à part iCloud Drive ou Google Drive, qui s’y trouvent.'
           : 'Masquez un dossier pour le retirer de la galerie et de la carte sans le décharger. Pour prendre en compte des fichiers ajoutés ou supprimés sur le disque, ouvrez à nouveau le dossier : seuls les changements sont relus.'}
       </p>
 
       <div className="flex flex-col gap-5">
-        <MissingFolders folders={missingFolders} onForget={onForgetFolder} />
+        <MissingFolders folders={missingFolders} missing={missing} onForget={onForgetFolder} />
         {tree.map((root) => {
           const hiddenCount = items.filter((item) => isUnder(item.id, root.path) && isExcluded(item.id, excluded)).length;
           const linked = linkedByLabel.get(root.path);

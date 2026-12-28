@@ -33,6 +33,8 @@ pub fn run() {
             bench::bench_output,
             bench::bench_write,
             files::scan_folder,
+            files::folder_present,
+            files::folder_covers,
             files::read_file_range,
             files::move_to_trash,
             files::save_next_to,

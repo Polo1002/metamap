@@ -354,6 +354,11 @@ export function releaseThumbnails(items: Iterable<MediaItem>) {
   }
 }
 
+/** Disque de nouveau branché : les vignettes qui n'avaient pas pu être lues seront redemandées. */
+export function forgetFailedThumbnails(items: Iterable<MediaItem>) {
+  for (const item of items) failed.delete(keyOf(item));
+}
+
 // ---------------------------------------------------------------------------
 // Version web : préparation en arrière-plan. Les vignettes qui manquent sont fabriquées une à une
 // et gardées dans le navigateur (pas en mémoire), seulement quand la page est calme : aucune

@@ -1,29 +1,37 @@
 import type { MediaItem } from '../types';
+import { volumeOf } from './paths';
 
 /**
  * Doublons : fichiers au contenu identique, octet pour octet (même empreinte SHA-256), quel que soit
  * leur nom ou leur dossier. Seuls les fichiers de même taille sont comparés : le contenu n'est lu
  * que pour eux.
+ *
+ * Chaque disque est traité à part : une copie sur un autre disque est peut-être une sauvegarde, elle
+ * n'est jamais proposée à la corbeille.
  */
 
 export interface DuplicateGroup {
-  /** Taille et empreinte : identifiant stable du groupe. */
+  /** Taille, empreinte et disque : identifiant stable du groupe. */
   key: string;
   /** Copies, rangées par chemin. */
   items: MediaItem[];
 }
 
-/** Groupes d'éléments de même taille : les seuls qui peuvent être des doublons. */
+/** Groupes d'éléments de même taille sur un même disque : les seuls qui peuvent être des doublons. */
 export function sameSizeCandidates(items: MediaItem[]): MediaItem[][] {
-  const bySize = new Map<number, MediaItem[]>();
+  const bySize = new Map<string, MediaItem[]>();
   for (const item of items) {
     if (item.size <= 0) continue;
-    const group = bySize.get(item.size);
+    const key = `${item.size}:${volumeOf(item.file.path)}`;
+    const group = bySize.get(key);
     if (group) group.push(item);
-    else bySize.set(item.size, [item]);
+    else bySize.set(key, [item]);
   }
   return [...bySize.values()].filter((group) => group.length > 1);
 }
+
+/** Les éléments sont-ils répartis sur plusieurs disques ? */
+export const onSeveralVolumes = (items: readonly MediaItem[]) => items.some((item) => volumeOf(item.file.path) !== volumeOf(items[0].file.path));
 
 /** Place perdue par un groupe : toutes les copies sauf une. */
 export const wastedBytes = (group: DuplicateGroup) => group.items[0].size * (group.items.length - 1);
@@ -46,7 +54,7 @@ export function groupByFingerprint(candidates: MediaItem[][], fingerprints: Read
       else byHash.set(hash, [item]);
     }
     for (const [hash, items] of byHash) {
-      if (items.length > 1) groups.push({ key: `${items[0].size}:${hash}`, items: [...items].sort(byId) });
+      if (items.length > 1) groups.push({ key: `${items[0].size}:${hash}:${volumeOf(items[0].file.path)}`, items: [...items].sort(byId) });
     }
   }
   return groups.sort((a, b) => wastedBytes(b) - wastedBytes(a) || (a.key < b.key ? -1 : 1));

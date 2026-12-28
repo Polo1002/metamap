@@ -21,6 +21,33 @@ export function validateFolders(value: unknown): LinkedFolder[] | undefined {
  */
 export const hidesDir = (excludedDir: string, dir: string) => isUnder(dir, excludedDir);
 
+/**
+ * Place d'un dossier lu parmi les dossiers suivis :
+ * - `owner` : le dossier suivi qui le contient (ou lui-même), dont il fait donc partie ;
+ * - `absorbed` : ceux qu'il contient, qui deviennent ses sous-dossiers ;
+ * - `separate` : ceux qui sont à l'intérieur mais qu'il ne lit pas, et qui restent suivis à part.
+ * `covers` dit si lire un dossier lit aussi l'autre.
+ */
+export async function placeFolder(
+  root: string,
+  folders: readonly LinkedFolder[],
+  covers: (root: string, path: string) => Promise<boolean>,
+): Promise<{ owner?: LinkedFolder; absorbed: LinkedFolder[]; separate: LinkedFolder[] }> {
+  let owner = folders.find((folder) => folder.path === root);
+  for (const folder of folders) {
+    if (owner) break;
+    if (isUnder(root, folder.path) && (await covers(folder.path, root))) owner = folder;
+  }
+  const absorbed: LinkedFolder[] = [];
+  const separate: LinkedFolder[] = [];
+  for (const folder of folders) {
+    if (folder.path === root || !isUnder(folder.path, root)) continue;
+    if (!owner && (await covers(root, folder.path))) absorbed.push(folder);
+    else separate.push(folder);
+  }
+  return { owner, absorbed, separate };
+}
+
 /** Remplace le début d'un identifiant (dossier renommé dans la bibliothèque). */
 export function renamePrefix(id: string, from: string, to: string): string {
   return isUnder(id, from) ? to + id.slice(from.length) : id;

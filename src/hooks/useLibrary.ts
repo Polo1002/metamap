@@ -3,24 +3,28 @@ import type { ImportStatus, MediaItem, SourceFile } from '../types';
 import { groupByRoot, isMediaSource } from '../lib/files';
 import { formatCount } from '../lib/format';
 import { indexSources } from '../lib/indexing';
-import { planFolderImport, planImport, sortItems, type ImportPlan } from '../lib/library';
-import { hidesDir, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
+import { keepUnreadable, planFolderImport, planImport, sortItems, type ImportPlan } from '../lib/library';
+import { hidesDir, placeFolder, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
 import { applyManualPlaces } from '../lib/manualPlaces';
 import { extractMetadata } from '../lib/metadata';
 import { cacheKeyOf, deleteCached, readCachedUnder, syncCachedUnder, type CachedRecord } from '../lib/metadataCache';
 import { basename, isUnder } from '../lib/paths';
 import { isStringArray, usePersistentState, readStored } from '../lib/storage';
 import { afterNextPaint, perfRecord, perfTimer } from '../lib/perf';
-import { releaseThumbnails } from '../lib/thumbnails';
+import { forgetFailedThumbnails, releaseThumbnails } from '../lib/thumbnails';
 import {
+  folderCovers,
+  folderPresent,
   isDesktopApp,
   launchPaths,
   moveToMacTrash,
   nativeFile,
   onFoldersChanged,
   scanFolder,
+  scanProblemOf,
   watchFolders,
   type ScanResult,
+  type TrashProblem,
   type WrittenFile,
 } from '../platform/desktop';
 import type { ToastInput } from '../components/ui/Toaster';
@@ -47,7 +51,26 @@ const DISPLAY_INTERVAL_MS = 1000;
  */
 type FolderMode = 'add' | 'restore' | 'refresh' | 'watch';
 
+/** Pourquoi un dossier suivi n'est pas affiché ou plus à jour. */
+export type FolderProblem = 'missing' | 'denied' | 'unreadable';
+
 type ImportRequest = { kind: 'files'; sources: SourceFile[] } | { kind: 'folder'; path: string; mode: FolderMode };
+
+/** Messages d'un dossier suivi qui n'a pas pu être relu. Ses photos déjà affichées le restent. */
+const FOLDER_PROBLEMS: Record<FolderProblem, (name: string) => Pick<ToastInput, 'title' | 'description'>> = {
+  missing: (name) => ({
+    title: `« ${name} » est introuvable`,
+    description: 'Branchez le disque qui le contient, ou retirez ce dossier depuis la page Dossiers.',
+  }),
+  denied: (name) => ({
+    title: `macOS refuse l’accès à « ${name} »`,
+    description: 'Autorisez MetaMap dans Réglages Système > Confidentialité et sécurité > Fichiers et dossiers, puis actualisez les dossiers (⌘R).',
+  }),
+  unreadable: (name) => ({
+    title: `« ${name} » n’a pas pu être lu`,
+    description: 'Le disque a renvoyé une erreur ; la bibliothèque est restée inchangée. Vérifiez-le, puis actualisez les dossiers (⌘R).',
+  }),
+};
 
 const loadIdList = (key: string) => () => readStored<string[]>(key, [], isStringArray);
 
@@ -62,7 +85,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
   const [excluded, setExcluded] = usePersistentState('excluded', loadIdList('excluded'));
   const [folders, setFolders] = usePersistentState<LinkedFolder[]>('folders', () => readStored('folders', [], validateFolders));
-  const [missingFolders, setMissingFolders] = useState<ReadonlySet<string>>(() => new Set());
+  const [missingFolders, setMissingFolders] = useState<ReadonlyMap<string, FolderProblem>>(() => new Map());
   const missingRef = useRef(missingFolders);
   useEffect(() => {
     missingRef.current = missingFolders;
@@ -83,8 +106,8 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   }, [folders]);
 
   const { record, undoEntry, undo, undoLabel } = useUndoStack();
-  const collections = useCollections({ record, undoEntry, notifyRef });
-  const { purgeIds } = collections;
+  const collections = useCollections({ record, undoEntry, notifyRef, items, itemsRef });
+  const { purgeIds, markTrashed } = collections;
 
   const updateItems = useCallback((update: (previous: MediaItem[]) => MediaItem[]) => {
     const next = update(itemsRef.current);
@@ -92,11 +115,11 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     setItemsState(next);
   }, []);
 
-  const setMissing = useCallback((path: string, missing: boolean) => {
+  const setMissing = useCallback((path: string, problem: FolderProblem | null) => {
     setMissingFolders((previous) => {
-      if (previous.has(path) === missing) return previous;
-      const next = new Set(previous);
-      if (missing) next.add(path);
+      if ((previous.get(path) ?? null) === problem) return previous;
+      const next = new Map(previous);
+      if (problem) next.set(path, problem);
       else next.delete(path);
       return next;
     });
@@ -122,10 +145,15 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
   /**
    * Lit les fichiers prévus par `plan` puis remplace d'un coup le contenu du dossier dans la
-   * bibliothèque. Renvoie null si l'import a été annulé (la bibliothèque reste alors inchangée).
+   * bibliothèque. Si l'import est annulé, ou si le disque part pendant la lecture (« lost »), la
+   * bibliothèque reste inchangée : des fichiers devenus illisibles ne sont pas des fichiers supprimés.
    */
   const indexPlan = useCallback(
-    async (plan: ImportPlan, cachePrefix: string, extraReplacedDirs: string[] = []) => {
+    async (
+      plan: ImportPlan,
+      cachePrefix: string,
+      { extraReplacedDirs = [], unreadable = [], present }: { extraReplacedDirs?: string[]; unreadable?: string[]; present?: () => Promise<boolean> } = {},
+    ) => {
       const name = basename(plan.dir);
       const controller = new AbortController();
       abortRef.current = controller;
@@ -147,6 +175,18 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         shown = partial.length;
         updateItems((previous) => sortItems([...previous.filter((item) => !isUnder(item.id, plan.dir)), ...partial], 'date-desc'));
         if (first) void afterNextPaint().then(() => perfRecord('import:first-items', { items: partial.length, ms: Math.round(performance.now() - importStart) }));
+      };
+      // Un fichier illisible : on vérifie que le disque est toujours là, une demande à la fois.
+      let lost = false;
+      let checking: Promise<void> | null = null;
+      const checkDisk = () => {
+        if (!present || lost) return;
+        checking ??= present().then((there) => {
+          checking = null;
+          if (there) return;
+          lost = true;
+          controller.abort();
+        });
       };
       const cacheTimer = perfTimer('cache:read');
       const cached = await readCachedUnder(cachePrefix);
@@ -172,7 +212,14 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
             showPartial(ready.slice());
           }
         },
+        onFailed: checkDisk,
       });
+      if (result.failed > 0) {
+        // Le disque a pu partir juste après la dernière vérification.
+        await checking;
+        checkDisk();
+        await checking;
+      }
       abortRef.current = null;
       indexTimer({ files: total, reused: result.reused, fromCache: result.fromCache, extracted: result.extracted, failed: result.failed });
 
@@ -182,23 +229,25 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
           releaseThumbnails(itemsRef.current.filter((item) => isUnder(item.id, plan.dir)));
           updateItems((previous) => previous.filter((item) => !isUnder(item.id, plan.dir)));
         }
+        if (lost) return 'lost';
         notifyRef.current({ tone: 'info', title: `Import de « ${name} » annulé`, description: 'La bibliothèque est restée inchangée.' });
-        return null;
+        return 'cancelled';
       }
 
       const writeTimer = perfTimer('cache:write');
-      void syncCachedUnder(cachePrefix, fresh, new Set(plan.sources.map(cacheKeyOf))).then(() => writeTimer({ records: fresh.length }));
+      void syncCachedUnder(cachePrefix, fresh, new Set(plan.sources.map(cacheKeyOf)), unreadable).then(() => writeTimer({ records: fresh.length }));
       const keptIds = new Set(result.items.map((item) => item.id));
       releaseThumbnails(before.filter((item) => !keptIds.has(item.id)));
       const replaced = [plan.dir, ...extraReplacedDirs];
       updateItems((previous) =>
         sortItems([...previous.filter((item) => !replaced.some((dir) => isUnder(item.id, dir))), ...result.items], 'date-desc'),
       );
+      markTrashed(result.items);
       setExcluded((previous) => previous.filter((dir) => !hidesDir(dir, plan.dir)));
       void afterNextPaint().then(() => importTimer({ files: total, items: itemsRef.current.length, painted: true }));
       return { ...result, difference: result.items.length - before.length };
     },
-    [setExcluded, updateItems],
+    [markTrashed, setExcluded, updateItems],
   );
 
   const announce = useCallback((plan: ImportPlan, result: { items: MediaItem[]; failed: number; difference: number }) => {
@@ -245,7 +294,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         return;
       }
       const result = await indexPlan(plan, `${plan.dir}/`);
-      if (result) announce(plan, result);
+      if (typeof result === 'object') announce(plan, result);
     },
     [announce, handleUnchanged, indexPlan],
   );
@@ -264,17 +313,16 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         scanTimer({ files: scan.files.length });
       } catch (error) {
         console.warn(error);
+        const problem = scanProblemOf(error);
         // Suivi en direct : un dossier qui disparaît (disque éjecté, dossier renommé) n'est signalé qu'une fois.
         if (mode === 'watch' && linked && missingRef.current.has(linked.path)) return;
-        if (/n’est pas un dossier/.test(String(error))) {
+        if (problem === 'notFolder') {
           notifyRef.current({ tone: 'info', title: `« ${basename(path)} » n’est pas un dossier`, description: 'Déposez ou choisissez le dossier qui contient vos photos et vidéos.' });
         } else if (linked) {
-          setMissing(linked.path, true);
-          notifyRef.current({
-            tone: 'error',
-            title: `« ${linked.label} » est introuvable`,
-            description: 'Branchez le disque qui le contient, ou retirez ce dossier depuis la page Dossiers.',
-          });
+          setMissing(linked.path, problem);
+          notifyRef.current({ tone: 'error', ...FOLDER_PROBLEMS[problem](linked.label) });
+        } else if (problem === 'denied') {
+          notifyRef.current({ tone: 'error', ...FOLDER_PROBLEMS.denied(basename(path)) });
         } else {
           notifyRef.current({ tone: 'error', title: `« ${basename(path)} » n’a pas pu être lu`, description: 'Vérifiez que le dossier existe et que vous pouvez l’ouvrir dans le Finder.' });
         }
@@ -283,32 +331,52 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
       const current = foldersRef.current;
       const root = scan.root;
-      const owner = current.find((folder) => root === folder.path || root.startsWith(`${folder.path}/`));
+      const { owner, absorbed, separate } = await placeFolder(root, current, folderCovers);
       let label: string;
       let dir: string;
-      // Dossiers déjà suivis qui se trouvent à l'intérieur du nouveau : ils deviennent ses sous-dossiers.
-      let absorbed: LinkedFolder[] = [];
       if (owner) {
         label = owner.label;
         dir = root === owner.path ? owner.label : `${owner.label}/${root.slice(owner.path.length + 1)}`;
       } else {
-        absorbed = current.filter((folder) => folder.path.startsWith(`${root}/`));
         const taken = new Set(current.filter((folder) => !absorbed.includes(folder)).map((folder) => folder.label));
         label = uniqueLabel(scan.name, root, taken);
         dir = label;
       }
 
       if (!owner && scan.files.length === 0) {
-        notifyRef.current({ tone: 'info', title: `Aucune photo ni vidéo dans « ${scan.name} »` });
+        notifyRef.current({
+          tone: 'info',
+          title: `Aucune photo ni vidéo dans « ${scan.name} »`,
+          description: scan.unreadable.length > 0 ? 'Une partie du dossier n’a pas pu être lue.' : undefined,
+        });
         return;
       }
 
-      const sources: SourceFile[] = scan.files.map((file) => ({
+      const under = (base: string, rel: string) => (rel ? `${base}/${rel}` : base);
+      const found: SourceFile[] = scan.files.map((file) => ({
         path: `${dir}/${file.rel}`,
         file: nativeFile(`${root}/${file.rel}`, file.size, file.modified),
       }));
+      const sources = keepUnreadable(
+        found,
+        itemsRef.current,
+        scan.unreadable.map((rel) => under(dir, rel)),
+      );
       const plan = planFolderImport(sources, itemsRef.current, dir);
-      setMissing(owner?.path ?? root, false);
+      const linkedPath = owner?.path ?? root;
+      if (missingRef.current.has(linkedPath)) {
+        // Disque de nouveau branché : les vignettes en échec sont redemandées (nouveaux objets).
+        forgetFailedThumbnails(itemsRef.current.filter((item) => isUnder(item.id, dir)));
+        updateItems((previous) => previous.map((item) => (isUnder(item.id, dir) ? { ...item } : item)));
+      }
+      setMissing(linkedPath, null);
+      if (scan.unreadable.length > 0 && (mode === 'add' || mode === 'refresh')) {
+        notifyRef.current({
+          tone: 'info',
+          title: `Une partie de « ${basename(dir)} » n’a pas pu être lue`,
+          description: `${formatCount(scan.unreadable.length, 'dossier illisible', 'dossiers illisibles')}. Les photos déjà connues restent affichées.`,
+        });
+      }
 
       if (plan.status === 'unchanged' && absorbed.length === 0) {
         perfRecord('import:unchanged', { files: sources.length });
@@ -316,12 +384,24 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         return;
       }
 
-      const result = await indexPlan(
-        plan,
-        `${root}/`,
-        absorbed.map((folder) => folder.label),
-      );
-      if (!result) return;
+      const result = await indexPlan(plan, `${root}/`, {
+        extraReplacedDirs: absorbed.map((folder) => folder.label),
+        // Les informations déjà lues d'un dossier suivi à part restent aussi en mémoire.
+        unreadable: [...scan.unreadable.map((rel) => under(root, rel)), ...separate.map((folder) => folder.path)],
+        present: () => folderPresent(root, scan.device).catch(() => true),
+      });
+      if (result === 'lost') {
+        if (owner) setMissing(owner.path, 'missing');
+        notifyRef.current({
+          tone: 'error',
+          title: `« ${basename(dir)} » a été débranché pendant la lecture`,
+          description: owner
+            ? 'La bibliothèque est restée inchangée. Rebranchez le disque, puis actualisez les dossiers (⌘R).'
+            : 'Rien n’a été ajouté. Rebranchez le disque, puis ajoutez de nouveau ce dossier.',
+        });
+        return;
+      }
+      if (result === 'cancelled') return;
 
       if (!owner) {
         for (const folder of absorbed) renameIds(folder.label, `${label}/${folder.path.slice(root.length + 1)}`);
@@ -332,7 +412,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         notifyRef.current({ tone: 'info', title: `${formatCount(result.failed, 'fichier illisible ignoré', 'fichiers illisibles ignorés')} dans « ${basename(plan.dir)} »` });
       }
     },
-    [announce, handleUnchanged, indexPlan, renameIds, setFolders, setMissing],
+    [announce, handleUnchanged, indexPlan, renameIds, setFolders, setMissing, updateItems],
   );
 
   const runQueue = useCallback(async () => {
@@ -479,7 +559,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   const forgetFolder = useCallback(
     (path: string) => {
       setFolders((previous) => previous.filter((folder) => folder.path !== path));
-      setMissing(path, false);
+      setMissing(path, null);
     },
     [setFolders, setMissing],
   );
@@ -521,22 +601,27 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
   /**
    * Application Mac : met les fichiers dans la Corbeille du Mac (récupérables depuis le Finder) et
-   * les retire de la bibliothèque. Renvoie le nombre de fichiers déplacés et d'échecs.
+   * les retire de la bibliothèque. Un fichier qui n'est plus celui de `selected` reste en place.
+   * Renvoie le nombre de fichiers déplacés et, pour les autres, les raisons.
    */
   const sendToMacTrash = useCallback(
-    async (ids: string[]) => {
-      const wanted = new Set(ids);
-      const chosen = itemsRef.current.filter((item) => wanted.has(item.id) && item.file.path);
-      const outcomes = await moveToMacTrash(chosen.map((item) => item.file.path!));
-      const failedPaths = new Set(outcomes.filter((outcome) => outcome.error).map((outcome) => outcome.path));
-      const done = chosen.filter((item) => !failedPaths.has(item.file.path!));
+    async (selected: MediaItem[]) => {
+      const chosen = selected.filter((item) => item.file.path);
+      const outcomes = await moveToMacTrash(chosen.map(({ file }) => ({ path: file.path!, size: file.size, modified: file.lastModified })));
+      const problems = new Map<string, TrashProblem>();
+      for (const { path, problem, message } of outcomes) {
+        if (!problem) continue;
+        problems.set(path, problem);
+        console.warn(`Resté en place : ${path}`, message);
+      }
+      const done = chosen.filter((item) => !problems.has(item.file.path!));
       const doneIds = new Set(done.map((item) => item.id));
 
       releaseThumbnails(done);
       updateItems((previous) => previous.filter((item) => !doneIds.has(item.id)));
       purgeIds(doneIds);
       void deleteCached(done.map((item) => item.file.path!));
-      return { done: done.length, failed: failedPaths.size };
+      return { done: done.length, problems: [...problems.values()] };
     },
     [purgeIds, updateItems],
   );

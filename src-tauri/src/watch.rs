@@ -2,7 +2,7 @@
 //! ou supprimés dans les dossiers suivis. L'interface reçoit l'évènement « folders-changed » avec
 //! les dossiers concernés et ne relit que ceux-là (seuls les fichiers nouveaux ou modifiés sont lus).
 
-use crate::files::AllowedRoots;
+use crate::files::{AllowedRoots, is_skipped};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
@@ -33,19 +33,32 @@ fn relevant(path: &Path, is_dir: bool, extensions: &HashSet<String>) -> bool {
             .is_some_and(|extension| extensions.contains(&extension.to_lowercase()))
 }
 
+/// Dossier suivi qui contient ce chemin : le plus proche, quand un dossier suivi à part se trouve
+/// dans un autre (Google Drive, dans la « Bibliothèque » du dossier personnel).
+fn owner_of<'a>(roots: &'a [String], path: &Path) -> Option<&'a str> {
+    roots
+        .iter()
+        .map(String::as_str)
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.len())
+}
+
+/// Changement dans un dossier que la lecture saute (« Bibliothèque », vignettes de MetaMap…) : relire
+/// ne donnerait rien, et les applications y écrivent sans arrêt.
+fn skipped(roots: &[String], path: &Path, is_dir: bool) -> bool {
+    let folder = if is_dir { Some(path) } else { path.parent() };
+    owner_of(roots, path)
+        .zip(folder)
+        .is_some_and(|(root, folder)| is_skipped(Path::new(root), folder))
+}
+
 /// Dossiers suivis touchés par les chemins signalés. Un chemin hors de tous les dossiers (macOS
 /// peut l'écrire autrement) fait relire tous les dossiers, par prudence.
 fn touched_roots<'a>(roots: &'a [String], paths: &[String]) -> Vec<&'a str> {
     let mut touched = Vec::new();
     for path in paths {
-        let owner = roots.iter().find(|root| {
-            path == *root
-                || path
-                    .strip_prefix(root.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        });
-        match owner {
-            Some(root) => touched.push(root.as_str()),
+        match owner_of(roots, Path::new(path)) {
+            Some(root) => touched.push(root),
             None => return roots.iter().map(String::as_str).collect(),
         }
     }
@@ -89,7 +102,7 @@ pub fn watch_folders(
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{EVENT, relevant, touched_roots};
+    use super::{EVENT, relevant, skipped, touched_roots};
     use dispatch2::{DispatchQueue, DispatchRetained};
     use objc2_core_foundation::{CFArray, CFRetained, CFString};
     use std::collections::HashSet;
@@ -249,12 +262,9 @@ mod platform {
                 continue;
             };
             let rescan = flag & EVENT_MUST_SCAN_SUBDIRS != 0;
-            if rescan
-                || relevant(
-                    Path::new(path),
-                    flag & EVENT_ITEM_IS_DIR != 0,
-                    &info.extensions,
-                )
+            let is_dir = rescan || flag & EVENT_ITEM_IS_DIR != 0;
+            if (rescan || relevant(Path::new(path), is_dir, &info.extensions))
+                && !skipped(&info.roots, Path::new(path), is_dir)
             {
                 changed.push(path.to_owned());
             }
@@ -349,5 +359,31 @@ mod tests {
         // « Photos 2 » n'est pas dans « Photos ».
         let unknown = touched_roots(&roots, &["/Users/a/Photos 2/IMG_1.jpg".into()]);
         assert_eq!(unknown.len(), 2);
+    }
+
+    /// Sans cette règle, chaque vignette écrite par MetaMap faisait relire le dossier personnel.
+    #[test]
+    fn ignores_what_reading_skips() {
+        let home = std::env::temp_dir().join(format!("metamap-suivi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for folder in ["Library/Application Support", "Library/Preferences"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let drive = home.join("Library/CloudStorage/Drive");
+        let roots = [&home, &drive].map(|root| root.to_string_lossy().into_owned());
+        let ignored = |path: &str, is_dir| skipped(&roots, &home.join(path), is_dir);
+        assert!(ignored(
+            "Library/Caches/com.polo1002.metamap/thumbnails/0a/b.jpg",
+            false
+        ));
+        assert!(ignored("Library/Caches", true));
+        assert!(ignored("Library", true));
+        assert!(!ignored("Images/IMG_1.jpg", false));
+        assert!(!ignored("Images", true));
+        // Google Drive, suivi à part : ses changements lui reviennent, pas au dossier personnel.
+        assert!(!ignored("Library/CloudStorage/Drive/IMG_1.jpg", false));
+        let changed = drive.join("IMG_1.jpg").to_string_lossy().into_owned();
+        assert_eq!(touched_roots(&roots, &[changed]), [roots[1].as_str()]);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

@@ -41,7 +41,7 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 - **Palette de commandes (⌘K)** : aller à une vue ou un album, trier, changer le thème ou la taille des vignettes, exporter, ouvrir un fichier par son nom. `?` affiche l'aide des raccourcis.
 - **Export des informations** en CSV (tableur Excel ou Numbers en français) : nom, dossier, date, appareil, objectif, réglages, dimensions, durée, codec, coordonnées, ville, lieu ajouté à la main, taille, favori, albums.
 - **Lieu ajouté à la main** pour une photo sans GPS (appareil photo, scan) ou au GPS faux : sur la carte, par une ville de la liste hors ligne, ou comme une photo prise peu avant ou après (MetaMap la propose). Le lieu est gardé dans MetaMap, le fichier n'est pas modifié. Depuis le panneau d'informations ou le clic droit, pour une ou plusieurs photos.
-- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée deux fois, sous un autre nom ou dans un autre dossier). Seuls les fichiers de même taille sont comparés, par empreinte SHA-256. Une copie est gardée par groupe (le favori, l'original plutôt que « (1) », la moins enfouie) ; les autres partent à la corbeille en un clic.
+- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée deux fois, sous un autre nom ou dans un autre dossier). Seuls les fichiers de même taille sont comparés, par empreinte SHA-256. Une copie est gardée par groupe (le favori, l'original plutôt que « (1) », la moins enfouie) ; les autres partent à la corbeille en un clic. Dans l'application Mac, chaque disque est comparé à part : une copie gardée sur un autre disque sert peut-être de sauvegarde, elle n'est jamais proposée.
 - **Barre d'état** : nombre d'éléments, photos et vidéos, poids total, et résumé de la sélection, des filtres ou de la recherche.
 - **Dossiers** : arborescence avec masquage des sous-dossiers ; rouvrir un dossier ne relit que les fichiers ajoutés ou modifiés. Dans l'application Mac, les dossiers sont **suivis en direct** : une photo ajoutée, renommée ou supprimée dans le Finder apparaît ou disparaît aussitôt.
 - **Pictogrammes de contrôle** : résolution (8K, moins de 4K), lieu manquant, métadonnées pauvres ; affichés au survol, ou en permanence (Réglages).
@@ -80,9 +80,10 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 
 L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https://tauri.app) : elle affiche la même interface dans le moteur de Safari, et une petite partie en Rust (`src-tauri/`) lui donne accès au disque. Par rapport à la page web :
 
-- **Dossiers mémorisés** : les dossiers ajoutés sont rouverts à chaque lancement ; seuls les fichiers nouveaux ou modifiés sont relus. Un dossier introuvable (disque débranché) est signalé dans la page Dossiers.
+- **Dossiers mémorisés** : les dossiers ajoutés sont rouverts à chaque lancement ; seuls les fichiers nouveaux ou modifiés sont relus. Un dossier qui ne peut pas être lu est signalé dans la page Dossiers, avec la raison (disque débranché, accès refusé par macOS, erreur de lecture).
+- **Disques débranchés sans dégât** : si un disque part pendant la lecture, la bibliothèque reste inchangée. Des fichiers devenus illisibles ne sont jamais pris pour des fichiers supprimés, et les photos connues d'un sous-dossier illisible restent affichées.
 - **Données dans un fichier, avec sauvegardes** : favoris, albums, corbeille, dossiers et réglages sont enregistrés à chaque changement dans `~/Library/Application Support/com.polo1002.metamap/bibliotheque.json`, sans jamais laisser de fichier à moitié écrit. Avant le premier changement de chaque journée, l'état précédent est copié dans `sauvegardes/` (14 jours gardés) ; Réglages > Données permet de restaurer une copie, d'exporter ou d'importer une sauvegarde. Un fichier abîmé est mis de côté et la dernière copie lisible reprise. Au premier lancement de cette version, les données de l'ancien stockage y sont reprises (sans être effacées).
-- **Vraie Corbeille** : vider la corbeille de MetaMap met les fichiers dans la Corbeille du Mac, d'où on peut les récupérer depuis le Finder.
+- **Vraie Corbeille** : vider la corbeille de MetaMap met les fichiers dans la Corbeille du Mac, d'où on peut les récupérer depuis le Finder. Chaque fichier est vérifié juste avant (même taille, même date) : si une autre carte du même nom a pris sa place, ou s'il a changé, il reste où il est.
 - **Retouches enregistrées à côté de l'original**, sans jamais écraser un fichier existant.
 - **Lecture rapide** : les informations des photos (ImageIO) et des vidéos (structure MP4 / QuickTime lue en Rust) sont lues par l'application, sur plusieurs cœurs, 64 fichiers à la fois : 10 000 fichiers en 2,5 s au lieu de 9,5 s. La lecture dans la page (exifr, MediaInfo) ne sert plus que pour les autres formats (MKV, AVI, WebM…).
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
@@ -92,7 +93,7 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - Menus en français, avec **Fichier > Ajouter un dossier…** (⌘O), **Actualiser les dossiers** (⌘R), **Édition > Annuler** (⌘Z, qui défait la dernière action ou la saisie dans un champ), **Présentation > Agrandir / Réduire les vignettes** (⌘+ et ⌘−) et **Aide > Palette de commandes** (⌘K) et **Raccourcis clavier**.
 - Glisser-déposer de dossiers depuis le Finder ; un dossier peut aussi être passé au lancement : `open -a MetaMap --args ~/Images/Vacances`.
 
-Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus.
+Les dossiers « paquets » de macOS (photothèque Photos, catalogues Lightroom, bibliothèques iMovie, applications) ne sont pas parcourus. Le dossier Bibliothèque (`Library`), où les applications gardent leurs fichiers, et les dossiers de MetaMap elle-même ne le sont pas non plus : on peut suivre tout son dossier personnel. iCloud Drive et Google Drive se trouvent dans Bibliothèque : ajoutez-les à part, ils sont alors suivis comme les autres.
 
 ### Première ouverture sur Mac
 
@@ -124,7 +125,7 @@ L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.ap
 ## Limites connues
 
 - **Version web** : un navigateur ne peut pas garder l'accès à un dossier, il faut le rouvrir à chaque session (favoris, albums, corbeille et métadonnées déjà lues sont retrouvés automatiquement, car ils sont liés au chemin des fichiers). Elle ne supprime ni ne modifie jamais de fichier : la corbeille et la suppression définitive masquent seulement les éléments (on peut tout réafficher dans les Réglages). La conversion HEIC hors Safari est lente.
-- **Application Mac** : un disque débranché puis rebranché pendant que MetaMap est ouvert n'est relu qu'avec le bouton Actualiser de la page Dossiers (ou au lancement suivant).
+- **Application Mac** : un disque débranché puis rebranché pendant que MetaMap est ouvert n'est relu qu'avec le bouton Actualiser de la page Dossiers (ou au lancement suivant). Deux cartes du même nom qui contiennent les mêmes noms de fichiers partagent leurs favoris, albums et lieux ajoutés ; la corbeille, elle, les distingue.
 - L'analyse des vidéos est plus lente que celle des photos.
 
 ## Démarrage
@@ -239,8 +240,9 @@ src/
 │   ├── exportCsv.ts        Export des informations en CSV (testé)
 │   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
 │   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
+│   ├── fileMarks.ts        Repères des fichiers mis à la corbeille : taille et prise de vue (testés)
 │   ├── fingerprint.ts      Empreinte du contenu (Rust sur Mac, morceaux SHA-256 dans le navigateur)
-│   ├── indexing.ts         Lecture des fichiers d'un dossier : par lots par macOS, sinon dans la page
+│   ├── indexing.ts         Lecture des fichiers d'un dossier : par lots par macOS, sinon dans la page (testée)
 │   ├── linkedFolders.ts    Dossiers suivis : noms uniques, renommage (testé)
 │   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
@@ -264,7 +266,7 @@ src/
     └── ui/                 Boutons, fenêtres de dialogue, menus, notifications
 
 src-tauri/                  Application Mac (Rust)
-├── src/files.rs            Lecture des dossiers, lecture partielle, Corbeille, écriture sans écrasement, enregistrement d'un export, empreinte SHA-256
+├── src/files.rs            Lecture des dossiers, présence du disque, lecture partielle, Corbeille, écriture sans écrasement, enregistrement d'un export, empreinte SHA-256
 ├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
 ├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur
 ├── src/media_info.rs       Informations des photos (ImageIO) et des vidéos (boîtes MP4 / QuickTime), plusieurs cœurs (testé)

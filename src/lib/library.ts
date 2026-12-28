@@ -290,6 +290,17 @@ export function planImport(sources: SourceFile[], existing: MediaItem[], knownRo
   return { root, dir, sources: normalized, status: sameContent(existing, dir, normalized) ? 'unchanged' : 'changed' };
 }
 
+/**
+ * Fichiers trouvés dans un dossier, complétés par les éléments déjà connus des sous-dossiers que le
+ * Mac n'a pas pu lire (`unreadable`) : leur contenu est inconnu, pas supprimé.
+ */
+export function keepUnreadable(sources: SourceFile[], existing: MediaItem[], unreadable: readonly string[]): SourceFile[] {
+  if (unreadable.length === 0) return sources;
+  const found = new Set(sources.map((source) => source.path));
+  const kept = existing.filter((item) => !found.has(item.id) && unreadable.some((dir) => isUnder(item.id, dir)));
+  return [...sources, ...kept.map((item) => ({ path: item.id, file: item.file }))];
+}
+
 /** Les éléments chargés sous `dir` correspondent-ils exactement à ces fichiers (mêmes tailles et dates) ? */
 function sameContent(existing: MediaItem[], dir: string, sources: SourceFile[]): boolean {
   const current = existing.filter((item) => isUnder(item.id, dir));

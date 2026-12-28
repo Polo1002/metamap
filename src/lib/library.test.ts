@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { MediaItem, SourceFile } from '../types';
 import { groupByRoot, isMediaSource } from './files';
 import { formatBytes, formatDuration } from './format';
-import { buildFolderTree, filterByView, groupItems, planFolderImport, planImport, qualityOf, searchItems, sortItems } from './library';
+import { buildFolderTree, filterByView, groupItems, keepUnreadable, planFolderImport, planImport, qualityOf, searchItems, sortItems } from './library';
 import { fromBrowserFile, type MediaFile } from './mediaFile';
-import { isExcluded, isUnder } from './paths';
+import { isExcluded, isUnder, volumeOf } from './paths';
 import { DEFAULT_NAV, normalizeNav } from './settings';
 
 const LAST_MODIFIED = 1_700_000_000_000;
@@ -44,6 +44,13 @@ describe('chemins', () => {
     expect(isUnder('Photos/2023/a.jpg', 'Photos/2023')).toBe(true);
     expect(isUnder('Photos/2023', 'Photos/2023')).toBe(true);
     expect(isUnder('Photos/2023-bis/a.jpg', 'Photos/2023')).toBe(false);
+  });
+
+  it('volumeOf reconnaît le disque', () => {
+    expect(volumeOf('/Volumes/NO NAME/DCIM/IMG_1.JPG')).toBe('/Volumes/NO NAME');
+    expect(volumeOf('/Volumes/Photos 1')).toBe('/Volumes/Photos 1');
+    expect(volumeOf('/Users/p/Volumes/a.jpg')).toBe('');
+    expect(volumeOf(null)).toBe('');
   });
 
   it('isExcluded tient compte des dossiers parents', () => {
@@ -117,6 +124,22 @@ describe('planFolderImport (application Mac)', () => {
 
   it('accepte un dossier devenu vide', () => {
     expect(planFolderImport([], existing, 'Photos/2023')).toMatchObject({ dir: 'Photos/2023', status: 'changed', sources: [] });
+  });
+});
+
+describe('keepUnreadable (sous-dossiers que le Mac n’a pas pu lire)', () => {
+  const existing = [item('Photos/a.jpg'), item('Photos/Privé/b.jpg'), item('Photos/Privé/2024/c.jpg'), item('Photos/Privé-bis/d.jpg')];
+  const paths = (unreadable: string[], found = [source('Photos/a.jpg')]) => keepUnreadable(found, existing, unreadable).map((entry) => entry.path);
+
+  it('garde leurs éléments connus, et seulement les leurs', () => {
+    expect(paths([])).toEqual(['Photos/a.jpg']);
+    expect(paths(['Photos/Privé'])).toEqual(['Photos/a.jpg', 'Photos/Privé/b.jpg', 'Photos/Privé/2024/c.jpg']);
+  });
+
+  it('dossier lu en partie : les fichiers trouvés ne sont pas répétés', () => {
+    expect(paths(['Photos'])).toHaveLength(4);
+    const plan = planFolderImport(keepUnreadable([source('Photos/a.jpg')], existing, ['Photos']), existing, 'Photos');
+    expect(plan.status).toBe('unchanged');
   });
 });
 

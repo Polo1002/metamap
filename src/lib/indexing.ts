@@ -38,6 +38,8 @@ export async function indexSources(
     fresh: CachedRecord[];
     /** Appelé après chaque fichier, avec les éléments déjà prêts (liste en cours de remplissage). */
     onProgress: (done: number, items: readonly MediaItem[]) => void;
+    /** Appelé pour chaque fichier illisible : c'est peut-être le disque qui est parti. */
+    onFailed?: () => void;
   },
 ): Promise<IndexResult> {
   const items: MediaItem[] = [];
@@ -52,13 +54,21 @@ export async function indexSources(
   // Lecture dans la page : quatre à la fois, même quand macOS en traite bien plus.
   const inPage = createLimiter(INDEXING_CONCURRENCY);
 
-  const extract = async (source: SourceFile): Promise<{ item: MediaItem | null; method: string }> => {
+  const read = async (source: SourceFile): Promise<{ item: MediaItem | null; method: string }> => {
     if (nativeReader && source.file.path) {
       const info = await nativeReader(source.file.path);
       const item = info ? fromNativeInfo(source, info) : null;
       if (item) return { item, method: 'macos' };
     }
     return { item: await inPage(() => extractMetadata(source)), method: 'page' };
+  };
+
+  const extract = async (source: SourceFile) => {
+    const result = await read(source);
+    // Rien d'exploitable : format inconnu, ou fichier devenu illisible (disque débranché) ? Dans ce
+    // second cas, cette lecture échoue, et la fiche vide n'est ni affichée ni enregistrée.
+    if (result.item && (!result.item.width || !result.item.height)) await source.file.read(0, 1);
+    return result;
   };
 
   const worker = async () => {
@@ -89,12 +99,14 @@ export async function indexSources(
               extracted += 1;
             } else {
               failed += 1;
+              options.onFailed?.();
             }
           }
         }
       } catch (error) {
         console.warn(`Fichier ignoré : ${source.path}`, error);
         failed += 1;
+        options.onFailed?.();
       }
       done += 1;
       options.onProgress(done, items);

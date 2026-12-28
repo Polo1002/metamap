@@ -1,7 +1,7 @@
 import { CheckCircle2, CopyCheck, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Album, MediaItem } from '../types';
-import { groupByFingerprint, pickKeeper, sameSizeCandidates, wastedBytes, type DuplicateGroup } from '../lib/duplicates';
+import { groupByFingerprint, onSeveralVolumes, pickKeeper, sameSizeCandidates, wastedBytes, type DuplicateGroup } from '../lib/duplicates';
 import { fingerprintItems } from '../lib/fingerprint';
 import { formatBytes, formatCount, formatLongDate } from '../lib/format';
 import { cn } from '../lib/utils';
@@ -88,6 +88,7 @@ export default function DuplicatesView({ items, favorites, albums, onOpen, onTra
 
   // Les groupes suivent la bibliothèque : une copie mise à la corbeille en sort aussitôt.
   const groups = useMemo(() => (fingerprints ? groupByFingerprint(sameSizeCandidates(items), fingerprints) : []), [items, fingerprints]);
+  const severalVolumes = useMemo(() => onSeveralVolumes(items), [items]);
   const inAlbums = useMemo(() => new Set(albums.flatMap((album) => album.mediaIds)), [albums]);
   const keeperOf = useCallback(
     (group: DuplicateGroup) => {
@@ -134,7 +135,9 @@ export default function DuplicatesView({ items, favorites, albums, onOpen, onTra
           </Button>
         }
       >
-        Les {items.length.toLocaleString('fr-FR')} photos et vidéos affichées sont toutes différentes.
+        {severalVolumes
+          ? 'Aucun disque ne contient deux fois la même photo. Les copies gardées sur un autre disque ne comptent pas : elles servent de sauvegarde.'
+          : `Les ${items.length.toLocaleString('fr-FR')} photos et vidéos affichées sont toutes différentes.`}
       </EmptyView>
     );
   }
@@ -146,7 +149,10 @@ export default function DuplicatesView({ items, favorites, albums, onOpen, onTra
           <p className="font-medium">
             {formatCount(groups.length, 'groupe')} de doublons : {formatCount(extraCount, 'copie')} en trop, {formatBytes(extraBytes)}
           </p>
-          <p className="text-sm text-muted">Fichiers identiques octet pour octet, quel que soit leur nom ou leur dossier.</p>
+          <p className="text-sm text-muted">
+            Fichiers identiques octet pour octet, quel que soit leur nom ou leur dossier.
+            {severalVolumes && ' Chaque disque est comparé à part : les copies gardées sur un autre disque ne sont pas touchées.'}
+          </p>
         </div>
         <Button variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void analyse()}>
           Relancer
