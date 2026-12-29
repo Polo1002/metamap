@@ -1,0 +1,482 @@
+// Essai de ce qui n'existe que dans l'application Mac (rangement en vrais dossiers, lecture qui reprend
+// après un arrêt, suivi des fichiers déplacés, copie) : la page reçoit un faux Mac, avec un petit disque
+// gardé en mémoire. Les vrais déplacements et les vraies copies, eux, sont vérifiés par les tests de
+// src-tauri/src/organize.rs et copy.rs.
+//
+//   npm run build && npm run e2e
+//
+// Mêmes variables que parcours.test.mjs : E2E_BROWSER, E2E_CAPTURES.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const playwright = createRequire(import.meta.url)('playwright-core');
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = 4181;
+const BASE = process.env.E2E_BASE ?? '/';
+const URL = `http://localhost:${PORT}${BASE}`;
+const CAPTURES = process.env.E2E_CAPTURES;
+
+const LYON = [45.764, 4.8357];
+const PHONE = 'Téléphone/DCIM/100APPLE';
+
+/** Disque d'essai : chemin, date de prise de vue (ou null) et lieu. */
+const FILES = {
+  ...Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`${PHONE}/IMG_000${index + 1}.JPG`, { date: `2026:07:14 10:0${index}:00`, place: LYON }])),
+  [`${PHONE}/IMG_0001.AAE`]: {},
+  [`${PHONE}/IMG_0050.JPG`]: { date: '2026:07:20 09:00:00', place: null },
+  [`${PHONE}/sans date.jpg`]: { date: null },
+  'Téléphone/DCIM/101APPLE/IMG_0002.JPG': { date: '2026:07:14 18:00:00', place: LYON },
+  'Téléphone/Mariage de Zoé/IMG_0900.JPG': { date: '2025:06:07 15:00:00', place: LYON },
+  'Archives/20190420_Bruges/IMG_0700.JPG': { date: '2019:04:20 15:00:00', place: null },
+  'Archives/DCIM/IMG_0800.JPG': { date: '2021:07:10 15:00:00', place: null },
+  'Archives/liste.txt': {},
+  'Travail/Facture.pdf': {},
+  'Travail/logo.jpg': { date: null },
+};
+
+/** Faux Mac : ce que l'interface demande à l'application, sur un disque gardé dans la page. */
+function fakeMac({ files, root, delay = 0 }) {
+  const MEDIA = /\.(jpe?g|png|mp4|mov)$/i;
+  const load = (key, fallback) => JSON.parse(localStorage.getItem(`faux-${key}`) ?? 'null') ?? fallback;
+  const save = (key, value) => localStorage.setItem(`faux-${key}`, JSON.stringify(value));
+  let disk = load('disque', files);
+  // Le contenu d'un fichier, que son empreinte reconnaît, le suit quand il change de place.
+  for (const [path, info] of Object.entries(disk)) info.contenu ??= path;
+  let journal = load('journal', []);
+  const values = load('bibliotheque', { favorites: JSON.stringify([`Photos/Téléphone/DCIM/100APPLE/IMG_0003.JPG`]) });
+  window.fauxMac = {
+    lus: 0,
+    /** Vrai : l'application s'arrête juste après avoir déplacé les fichiers, sans répondre. */
+    coupure: false,
+    disque: () => Object.keys(disk).sort(),
+    ajoute: (path, info = {}) => {
+      disk[path] = { contenu: `${path} ${Date.now()}`, ...info };
+      save('disque', disk);
+    },
+    /** Dans le Finder, sans passer par MetaMap. */
+    deplace: (from, to) => move([{ from, to }]),
+    /** Vrai : le disque est débranché. */
+    debranche: (value) => save('debranche', value),
+    /** Copies demandées, et réponse à donner à la prochaine. */
+    copies: [],
+    finitCopie: null,
+    progression: (payload) => handlers.get(listeners.get('copy-progress'))?.({ event: 'copy-progress', id: 0, payload }),
+    bibliotheque: values,
+  };
+
+  const handlers = new Map();
+  const listeners = new Map();
+  const parent = (path) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+  const move = (steps) => {
+    for (const { from, to } of steps) {
+      if (disk[to] || !disk[from]) throw new Error(`déplacement refusé : ${from} > ${to}`);
+      disk[to] = disk[from];
+      delete disk[from];
+    }
+    save('disque', disk);
+  };
+  const listing = (base) => {
+    const folders = new Map([['', { rel: '', files: [], folders: [], complete: true }]]);
+    const ensure = (rel) => {
+      if (!folders.has(rel)) {
+        folders.set(rel, { rel, files: [], folders: [], complete: true });
+        ensure(parent(rel)).folders.push(rel.split('/').pop());
+      }
+      return folders.get(rel);
+    };
+    for (const path of Object.keys(disk)) {
+      if (base && !path.startsWith(`${base}/`)) continue;
+      const rel = base ? path.slice(base.length + 1) : path;
+      ensure(parent(rel)).files.push(rel.split('/').pop());
+    }
+    return { folders: [...folders.values()], beside: [] };
+  };
+
+  const commands = {
+    library_load: () => ({ values, report: { found: true, recoveredFrom: null, damagedCopy: null } }),
+    library_set: ({ key, json }) => {
+      values[key] = json;
+      save('bibliotheque', values);
+    },
+    library_set_many: ({ values: many }) => {
+      Object.assign(values, many);
+      save('bibliotheque', values);
+    },
+    launch_paths: () => (values.folders && JSON.parse(values.folders).length > 0 ? [] : [root]),
+    scan_folder: () => load('debranche', false) ? Promise.reject('missing') : ({
+      root,
+      name: 'Photos',
+      device: 1,
+      files: Object.keys(disk)
+        .filter((rel) => MEDIA.test(rel))
+        .sort()
+        .map((rel) => ({ rel, size: disk[rel].taille ?? 1000, modified: 1_700_000_000_000 })),
+      unreadable: [],
+    }),
+    folder_covers: ({ root: base, path }) => path.startsWith(base),
+    folder_present: () => true,
+    read_media_info: async ({ paths }) => {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      window.fauxMac.lus += paths.length;
+      return paths.map((path) => {
+        const { date, place } = disk[path.slice(root.length + 1)];
+        return { width: 640, height: 480, date: date ?? undefined, lat: place?.[0], lon: place?.[1], metadataCount: 3 };
+      });
+    },
+    list_folder_names: ({ root: path }) => listing(path.slice(root.length + 1)),
+    organize_files: ({ root: path, label, groups }) => {
+      const base = path === root ? '' : `${path.slice(root.length + 1)}/`;
+      const moved = groups.flat().map(({ from, to }) => ({ from, to }));
+      move(moved.map(({ from, to }) => ({ from: base + from, to: base + to })));
+      journal = [{ id: String(Date.now()), date: Date.now(), root: path, label, files: moved.length, finished: true, followed: false, base, moved }, ...journal];
+      save('journal', journal);
+      if (window.fauxMac.coupure) return new Promise(() => undefined);
+      return { id: journal[0].id, moved, problems: [], stopped: null };
+    },
+    organize_history: () => journal,
+    pending_moves: () => ({ ready: journal.filter((entry) => !entry.followed).map(({ id, root: path, label, moved }) => ({ id, root: path, label, moved })), waiting: 0 }),
+    settle_organize: ({ id }) => {
+      journal = journal.map((entry) => (entry.id === id ? { ...entry, followed: true } : entry));
+      save('journal', journal);
+    },
+    undo_organize: ({ id }) => {
+      const entry = journal.find((candidate) => candidate.id === id);
+      const moved = entry.moved.map(({ from, to }) => ({ from: to, to: from }));
+      move(moved.map(({ from, to }) => ({ from: entry.base + from, to: entry.base + to })));
+      journal = journal.filter((candidate) => candidate !== entry);
+      save('journal', journal);
+      return { id: null, moved, problems: [], stopped: null };
+    },
+    prepare_thumbnails: () => ({ done: 0, total: 0, paused: null }),
+    identify_files: ({ paths }) => paths.map((path) => disk[path.slice(root.length + 1)]?.contenu ?? null),
+    folder_gone: () => false,
+    folder_names: ({ paths }) => paths.map((path) => Object.keys(disk).filter((rel) => `${root}/${parent(rel)}` === path).map((rel) => rel.split('/').pop())),
+    'plugin:event|listen': ({ event, handler }) => {
+      listeners.set(event, handler);
+      return handler;
+    },
+    'plugin:dialog|open': () => '/Volumes/Clé USB',
+    copy_files: ({ groups, destination }) => {
+      window.fauxMac.copies.push({ groups: groups.map((group) => group.map((path) => path.slice(root.length + 1))), destination });
+      return new Promise((resolve) => {
+        window.fauxMac.finitCopie = (report) =>
+          resolve({ copied: groups.flat(), already: [], otherDates: [], incomplete: [], problems: [], stopped: null, needed: 0, available: 0, ...report });
+      });
+    },
+    cancel_copy: () => window.fauxMac.finitCopie({ copied: [], stopped: 'cancelled' }),
+  };
+
+  let next = 1;
+  window.isTauri = true;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+    transformCallback: (callback) => {
+      handlers.set(next, callback);
+      return next++;
+    },
+    unregisterCallback: () => undefined,
+    convertFileSrc: (path) => `/faux-disque/${encodeURIComponent(path)}`,
+    invoke: async (command, args) => structuredClone((await commands[command]?.(args)) ?? null),
+  };
+}
+
+let server;
+let browser;
+let page;
+const pageErrors = [];
+
+async function capture(name) {
+  if (!CAPTURES) return;
+  mkdirSync(CAPTURES, { recursive: true });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: join(CAPTURES, `${name}.png`) });
+}
+
+before(async () => {
+  assert.ok(existsSync(join(ROOT, 'dist/index.html')), 'Compilez d’abord la version web : npm run build');
+  server = spawn(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(PORT), '--strictPort', '--base', BASE], { cwd: ROOT, stdio: 'ignore' });
+  for (let attempt = 0; ; attempt++) {
+    if (await fetch(URL).then((response) => response.ok, () => false)) break;
+    assert.ok(attempt < 100, `Le serveur ne répond pas sur ${URL}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  browser = await playwright[process.env.E2E_BROWSER ?? 'chromium'].launch({ headless: true });
+});
+
+/** Page neuve, avec son propre faux Mac. */
+async function openMac(options) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'fr-FR', timezoneId: 'Europe/Paris' });
+  await context.addInitScript(fakeMac, { root: '/Users/essai/Photos', ...options });
+  // Vignettes : une image unie, dont la couleur dépend du nom.
+  await context.route('**/faux-disque/**', (route) => {
+    const hue = [...route.request().url()].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 360, 7);
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      headers: { 'X-Width': '640', 'X-Height': '480' },
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="hsl(${hue} 45% 55%)"/></svg>`,
+    });
+  });
+  page = await context.newPage();
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(URL);
+}
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+const openFolders = () => page.locator('aside[aria-label="Navigation"] button', { hasText: 'Dossiers' }).click();
+const disk = () => page.evaluate(() => window.fauxMac.disque());
+const favorites = () => page.evaluate(() => JSON.parse(window.fauxMac.bibliotheque.favorites));
+const START = Object.keys(FILES).sort();
+
+test('rangement en vrais dossiers', async (t) => {
+  await t.test('refuse un dossier mélangé et propose ceux réservés aux photos', async () => {
+    await openMac({ files: FILES });
+    await page.waitForFunction(() => document.querySelectorAll('[data-id]').length > 0);
+    await openFolders();
+    await page.getByRole('button', { name: 'Ranger…' }).first().click();
+    await page.getByRole('heading', { name: 'Ce dossier n’est pas réservé aux photos' }).waitFor();
+    await page.getByText('« Travail » contient 1 autre fichier, par exemple « Facture.pdf ».').waitFor();
+    await page.getByRole('heading', { name: '1 dossier à ranger à l’intérieur' }).waitFor();
+    await page.getByRole('heading', { name: '1 dossier que vous avez nommé' }).waitFor();
+    await page.getByText('1 dossier porte déjà une date et un nom, par exemple « 20190420_Bruges »').waitFor();
+    await capture('10-rangement-refuse');
+    await page.getByRole('listitem').filter({ hasText: 'Téléphone' }).getByRole('button', { name: 'Ranger…' }).click();
+  });
+
+  await t.test('montre le plan avant de déplacer quoi que ce soit', async () => {
+    await page.getByRole('heading', { name: 'Ranger « Téléphone »' }).waitFor();
+    const lyon = page.getByRole('textbox', { name: 'Nom du dossier 2026-07-14' });
+    await lyon.waitFor();
+    assert.equal(await lyon.inputValue(), 'Lyon');
+    await page.getByText('10 fichiers dans 2 dossiers').waitFor();
+    await page.getByText('Mariage de Zoé').waitFor();
+    await page.getByText('1 fichier sans date sûre').waitFor();
+    await page.getByText('1 fichier dont le nom est déjà pris').waitFor();
+    await capture('11-rangement-apercu');
+    await lyon.fill('Fête nationale / Lyon');
+    await lyon.press('Enter');
+    assert.equal(await lyon.inputValue(), 'Fête nationale Lyon');
+    assert.deepEqual(await disk(), START);
+  });
+
+  await t.test('range, et les favoris suivent les fichiers sans relecture', async () => {
+    const read = await page.evaluate(() => window.fauxMac.lus);
+    await page.getByRole('button', { name: 'Ranger…' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Ranger 10 fichiers ?' });
+    await capture('12-rangement-confirmer');
+    await dialog.getByRole('button', { name: 'Ranger' }).click();
+    await page.getByText('10 fichiers rangés dans « Téléphone »').waitFor();
+    const day = 'Téléphone/2026/2026-07-14 Fête nationale Lyon';
+    const files = await disk();
+    assert.equal(files.length, START.length);
+    for (const name of ['IMG_0001.JPG', 'IMG_0001.AAE', 'IMG_0008.JPG']) assert.ok(files.includes(`${day}/${name}`), name);
+    assert.ok(files.includes('Téléphone/2026/2026-07/IMG_0050.JPG'));
+    assert.ok(files.includes('Téléphone/Mariage de Zoé/IMG_0900.JPG'));
+    await page.waitForFunction((id) => JSON.parse(window.fauxMac.bibliotheque.favorites)[0] === id, `Photos/${day}/IMG_0003.JPG`);
+    assert.equal(await page.evaluate(() => window.fauxMac.lus), read);
+    await page.getByRole('heading', { name: 'Rangements faits' }).waitFor();
+    await capture('13-rangement-fait');
+  });
+
+  await t.test('remet tout en place après un redémarrage', async () => {
+    await page.waitForTimeout(600);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('[data-id]').length > 0);
+    assert.equal(await page.evaluate(() => window.fauxMac.lus), 0, 'les informations déjà lues ont suivi les fichiers');
+    await openFolders();
+    await page.getByRole('button', { name: 'Remettre en place' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remettre en place' }).click();
+    await page.getByText('10 fichiers remis en place dans « Téléphone »').waitFor();
+    assert.deepEqual(await disk(), START);
+    assert.deepEqual(await favorites(), [`Photos/${PHONE}/IMG_0003.JPG`]);
+    assert.equal(await page.getByRole('heading', { name: 'Rangements faits' }).count(), 0);
+  });
+
+  await t.test('refait l’aperçu si le dossier a changé avant l’accord', async () => {
+    await page.getByRole('button', { name: 'Ranger…' }).first().click();
+    await page.getByRole('listitem').filter({ hasText: 'Téléphone' }).getByRole('button', { name: 'Ranger…' }).click();
+    await page.getByText('10 fichiers dans 2 dossiers').waitFor();
+    // La vidéo d'une Live Photo arrive après sa photo.
+    await page.evaluate((path) => window.fauxMac.ajoute(path), `${PHONE}/IMG_0002.MOV`);
+    await page.getByRole('button', { name: 'Ranger…' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Ranger' }).click();
+    await page.getByText('rien n’a été déplacé, et l’aperçu est à jour').waitFor();
+    await page.getByText('11 fichiers dans 2 dossiers').waitFor();
+    assert.deepEqual(await disk(), [...START, `${PHONE}/IMG_0002.MOV`].sort());
+    await capture('14-rangement-dossier-change');
+  });
+
+  await t.test('les favoris suivent même si l’application s’arrête juste après', async () => {
+    await page.evaluate(() => (window.fauxMac.coupure = true));
+    await page.getByRole('button', { name: 'Ranger…' }).click();
+    await page.getByRole('dialog', { name: 'Ranger 11 fichiers ?' }).getByRole('button', { name: 'Ranger' }).click();
+    const day = 'Téléphone/2026/2026-07-14 Lyon';
+    await page.waitForFunction((path) => window.fauxMac.disque().includes(path), `${day}/IMG_0002.MOV`);
+    assert.deepEqual(await favorites(), [`Photos/${PHONE}/IMG_0003.JPG`]);
+    await page.reload();
+    await page.waitForFunction((id) => JSON.parse(window.fauxMac.bibliotheque.favorites)[0] === id, `Photos/${day}/IMG_0003.JPG`);
+    await page.waitForFunction((id) => document.querySelector(`[data-id="${id}"]`), `Photos/${day}/IMG_0003.JPG`);
+    // Seule la vidéo ajoutée n'avait jamais été lue.
+    assert.equal(await page.evaluate(() => window.fauxMac.lus), 1);
+  });
+
+  await t.test('une photo ajoutée rejoint le dossier de sa journée', async () => {
+    const late = 'IMG_0099.JPG';
+    await page.evaluate(([path, info]) => window.fauxMac.ajoute(path, info), [`${PHONE}/${late}`, { date: '2026:07:14 23:00:00', place: null }]);
+    await page.reload();
+    await page.waitForFunction((id) => document.querySelector(`[data-id="${id}"]`), `Photos/${PHONE}/${late}`);
+    await openFolders();
+    await page.getByRole('button', { name: 'Ranger…' }).first().click();
+    await page.getByRole('listitem').filter({ hasText: 'Téléphone' }).getByRole('button', { name: 'Ranger…' }).click();
+    await page.getByText('1 fichier dans 1 dossier').waitFor();
+    await page.getByText('vers votre dossier de ce jour').waitFor();
+    // Le dossier existe déjà : son nom ne se change pas ici, et il n'est pas proposé comme dossier à ranger.
+    assert.equal(await page.getByRole('textbox', { name: 'Nom du dossier 2026-07-14' }).count(), 0);
+    assert.equal(await page.getByRole('switch').count(), 1);
+    await capture('15-rangement-ajout');
+    await page.getByRole('button', { name: 'Ranger…' }).click();
+    await page.getByRole('dialog', { name: 'Ranger 1 fichier ?' }).getByRole('button', { name: 'Ranger' }).click();
+    await page.waitForFunction((path) => window.fauxMac.disque().includes(path), `Téléphone/2026/2026-07-14 Lyon/${late}`);
+    await page.getByRole('button', { name: 'Ranger…' }).first().click();
+    await page.getByRole('listitem').filter({ hasText: 'Téléphone' }).getByRole('button', { name: 'Ranger…' }).click();
+    await page.getByText('Rien à déplacer. Pour ranger aussi un de vos dossiers nommés').waitFor();
+  });
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('favoris qui suivent un fichier déplacé hors de MetaMap', async (t) => {
+  const MOVED = 'Archives/Été 2026/Plage.JPG';
+  const FAVORITE = `${PHONE}/IMG_0003.JPG`;
+  const isFavorite = (path) => page.waitForFunction((id) => window.fauxMac.bibliotheque.favorites === JSON.stringify([id]), `Photos/${path}`);
+  const isIdentified = (path) => page.waitForFunction((id) => JSON.parse(window.fauxMac.bibliotheque.fingerprints ?? '{}')[id], `Photos/${path}`);
+
+  await t.test('retrouve une photo déplacée et renommée pendant que l’application était fermée', async () => {
+    await openMac({ files: FILES });
+    await isIdentified(FAVORITE);
+    await page.evaluate(([from, to]) => window.fauxMac.deplace(from, to), [FAVORITE, MOVED]);
+    await page.reload();
+    await page.getByText('1 fichier déplacé retrouvé').waitFor();
+    await isFavorite(MOVED);
+    await isIdentified(MOVED);
+    await capture('17-fichier-retrouve');
+  });
+
+  await t.test('ne cherche pas ailleurs les photos d’un disque débranché', async () => {
+    // Une copie identique existe : elle ne doit pas prendre la place de l'original.
+    await page.evaluate(([path, contenu]) => window.fauxMac.ajoute(path, { contenu }), ['Travail/copie.jpg', FAVORITE]);
+    await page.evaluate(() => window.fauxMac.debranche(true));
+    await page.reload();
+    await page.waitForTimeout(2500);
+    await isFavorite(MOVED);
+    await page.evaluate(() => window.fauxMac.debranche(false));
+    await page.reload();
+    await page.waitForFunction((id) => document.querySelector(`[data-id="${id}"]`), 'Photos/Travail/copie.jpg');
+    await page.waitForTimeout(2500);
+    await isFavorite(MOVED);
+  });
+
+  await t.test('ne confond pas avec une autre photo qui a pris le même nom', async () => {
+    await page.evaluate(
+      ([from, to]) => {
+        window.fauxMac.deplace(from, to);
+        window.fauxMac.ajoute(from, { date: '2026:08:02 12:00:00', place: null, taille: 1234 });
+      },
+      [MOVED, 'Téléphone/Plage.JPG'],
+    );
+    await page.reload();
+    await page.getByText('1 fichier déplacé retrouvé').waitFor();
+    await isFavorite('Téléphone/Plage.JPG');
+  });
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('copie dans un dossier', async (t) => {
+  const select = async (...names) => {
+    for (const name of names) await page.locator(`[data-id="Photos/${PHONE}/${name}"]`).click({ modifiers: ['ControlOrMeta'] });
+  };
+  const copy = async () => {
+    await page.getByRole('button', { name: 'Copier dans un dossier…' }).click();
+    await page.getByText('Copie dans « Clé USB »').waitFor();
+    await page.waitForFunction(() => window.fauxMac.finitCopie);
+  };
+  const finish = (report = {}) => page.evaluate((value) => window.fauxMac.finitCopie(value), report);
+
+  await t.test('emporte les fichiers d’informations et montre l’avancement', async () => {
+    await openMac({ files: FILES });
+    await page.locator(`[data-id="Photos/${PHONE}/IMG_0001.JPG"]`).waitFor();
+    await select('IMG_0001.JPG', 'IMG_0050.JPG');
+    await copy();
+    const [request] = await page.evaluate(() => window.fauxMac.copies);
+    assert.equal(request.destination, '/Volumes/Clé USB');
+    assert.deepEqual(request.groups.sort(), [[`${PHONE}/IMG_0001.JPG`, `${PHONE}/IMG_0001.AAE`], [`${PHONE}/IMG_0050.JPG`]]);
+    await page.evaluate(() => window.fauxMac.progression({ files: 1, totalFiles: 3, bytes: 500, totalBytes: 1000 }));
+    await page.getByText('1 sur 3').waitFor();
+    await capture('18-copie');
+    await finish();
+    await page.getByText('2 fichiers copiés dans « Clé USB »').waitFor();
+    await page.getByText('Copies relues et identiques, dates gardées. 1 fichier d’informations copié avec.').waitFor();
+    assert.equal(await page.getByText('Copie dans « Clé USB »').count(), 0);
+  });
+
+  await t.test('dit quand la place manque, et s’arrête à la demande', async () => {
+    await select('IMG_0002.JPG');
+    await copy();
+    await finish({ copied: [], stopped: 'full', needed: 5_000_000_000, available: 1_000_000_000 });
+    await page.getByText('Pas assez de place dans « Clé USB »').waitFor();
+    await page.getByText('Rien n’a été copié.').waitFor();
+    await capture('19-copie-place');
+
+    await select('IMG_0002.JPG');
+    await copy();
+    await page.getByRole('button', { name: 'Arrêter la copie' }).click();
+    await page.getByText('Copie arrêtée : ce qui est déjà copié est complet.').waitFor();
+  });
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('lecture arrêtée, puis reprise', async (t) => {
+  const TOTAL = 3200;
+  const files = Object.fromEntries(Array.from({ length: TOTAL }, (_, index) => [`DCIM/IMG_${String(index).padStart(4, '0')}.JPG`, { date: '2026:07:14 10:00:00', place: null }]));
+  const read = () => page.evaluate(() => window.fauxMac.lus);
+  const readAtLeast = (count) => page.waitForFunction((expected) => window.fauxMac.lus >= expected, count);
+  /** Fichiers demandés au disque mais pas encore rendus au moment de l'arrêt : relus à la reprise. */
+  const IN_FLIGHT = 64 * 4;
+  let done = 0;
+
+  await t.test('garde ce qui est lu quand on arrête, et propose de reprendre', async () => {
+    await openMac({ files, delay: 80 });
+    await readAtLeast(600);
+    await page.getByRole('button', { name: 'Arrêter la lecture' }).first().click();
+    await page.getByText('Lecture de « Photos » arrêtée').waitFor();
+    await capture('16-lecture-arretee');
+    done = await read();
+    assert.ok(done < TOTAL, `${done} fichiers lus avant l’arrêt`);
+    await page.getByRole('button', { name: 'Reprendre' }).click();
+    await readAtLeast(done + 600);
+    assert.ok((await read()) < TOTAL);
+  });
+
+  await t.test('reprend toute seule si l’application est fermée en route', async () => {
+    // Le compteur du faux Mac repart de zéro avec la page.
+    await page.reload();
+    await page.getByText(`« Photos » ajouté : ${TOTAL.toLocaleString('fr-FR')} éléments`).waitFor();
+    const last = await read();
+    assert.ok(last <= TOTAL - done + IN_FLIGHT, `${last} fichiers lus après la reprise, ${done} l’étaient déjà`);
+  });
+
+  assert.deepEqual(pageErrors, []);
+});

@@ -183,6 +183,11 @@ export default function App() {
     notify(label ? { tone: 'info', title: 'Annulé', description: label } : { tone: 'info', title: 'Rien à annuler' });
   }, [undo, notify]);
 
+  // Lieu affiché en grand à la place de la carte : ⌘A et la taille des vignettes portent sur ses photos.
+  const [placeItems, setPlaceItems] = useState<MediaItem[] | null>(null);
+  const selectable = placeItems ?? sorted;
+  const inGrid = isGalleryView || placeItems !== null;
+
   const openPalette = () =>
     setPalette(
       buildPaletteCommands({
@@ -202,7 +207,7 @@ export default function App() {
         addFolder: openFolderPicker,
         refreshFolders,
         focusSearch: () => requestAnimationFrame(() => document.getElementById(SEARCH_INPUT_ID)?.focus()),
-        selectAll: () => selector.selectAll(sorted),
+        selectAll: () => selector.selectAll(selectable),
         exportView: () => void actions.exportInformation(sorted.map((item) => item.id)),
         createAlbum: () => void actions.createAlbum(),
         clearFilters: () => setFilters(NO_FILTERS),
@@ -217,9 +222,9 @@ export default function App() {
     viewerOpen: viewer !== null,
     selecting: selection !== null,
     onClearSelection: clearSelection,
-    onSelectAll: isGalleryView && sorted.length > 0 ? () => selector.selectAll(sorted) : undefined,
+    onSelectAll: inGrid && selectable.length > 0 ? () => selector.selectAll(selectable) : undefined,
     onResize: resizeTiles,
-    resizeByKey: isGalleryView && hasLibrary,
+    resizeByKey: inGrid && hasLibrary,
     onOpenPalette: openPalette,
     onShowShortcuts: () => setShortcutsOpen(true),
     onUndo: runUndo,
@@ -275,6 +280,8 @@ export default function App() {
           onRefreshFolder={(path) => library.importFolders([path], 'refresh')}
           onRevealFolder={(path) => void revealInFinder(path)}
           onForgetFolder={library.forgetFolder}
+          organizer={isDesktopApp ? library.organizer : undefined}
+          reading={library.importStatus !== null}
         />
       );
     }
@@ -301,8 +308,14 @@ export default function App() {
             badges={settings.badges}
             mapStyle={settings.mapStyle}
             placeNames={settings.placeNames}
+            layout={settings.placeLayout}
+            onLayoutChange={(placeLayout) => setSettings((current) => ({ ...current, placeLayout }))}
+            tileSize={settings.tileSize}
+            onResize={resizeTiles}
+            onFullChange={setPlaceItems}
             onOpen={openViewer}
             onToggleSelect={toggleSelect}
+            onToggleGroup={selector.toggleGroup}
             onContextMenu={openContextMenu}
             onBeginDrag={beginTileDrag}
           />
@@ -366,13 +379,13 @@ export default function App() {
           {selection ? (
             <SelectionBar
               count={selection.size}
-              total={sorted.length}
+              total={selectable.length}
               inTrash={view === 'trash'}
               currentAlbum={currentAlbum}
               albums={albums}
               allFavorites={allSelectedFavorites}
               onClear={clearSelection}
-              onSelectAll={() => selector.selectAll(sorted)}
+              onSelectAll={() => selector.selectAll(selectable)}
               onFavorite={(value) => library.setFavorite(selectedIds, value)}
               onAddToAlbum={(id) => actions.addIdsToAlbum(id, selectedIds)}
               onAddToNewAlbum={() => void actions.createAlbum(selectedIds)}
@@ -398,6 +411,8 @@ export default function App() {
               onOpenMenu={() => setMenuOpen(true)}
               importStatus={library.importStatus}
               onCancelImport={library.cancelImport}
+              copyStatus={actions.copyStatus}
+              onCancelCopy={actions.cancelCopy}
             />
           )}
         </header>

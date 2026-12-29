@@ -1,5 +1,6 @@
-import type { MediaFile } from './mediaFile';
 import type { Area } from 'react-easy-crop';
+import type { MediaItem } from '../types';
+import { adaptExifBlock, adaptXmp, buildExifBlock, insertMetadata, readExifBlock, readIptc, readXmp } from './exifBlock';
 
 export interface Adjustments {
   rotation: number;
@@ -67,43 +68,15 @@ export async function renderEditedImage(imageUrl: string, crop: Area, adjustment
   return blob;
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
-function dataUrlToBlob(dataUrl: string): Blob {
-  const [header, base64] = dataUrl.split(',');
-  const mime = header.match(/data:(.*?);/)?.[1] ?? 'image/jpeg';
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
-
 /**
- * Recopie les métadonnées EXIF d'un JPEG d'origine dans la copie retouchée.
- * L'orientation est remise à « normale » (l'image exportée est déjà tournée) et la miniature
- * intégrée, devenue fausse, est retirée.
+ * Métadonnées de l'original dans la copie retouchée : EXIF, légende et mots-clés (voir exifBlock.ts).
+ * Si le bloc EXIF ne peut pas être repris, la date, l'appareil et la position connus sont écrits.
  */
-export async function copyExif(original: MediaFile, edited: Blob, size: { width: number; height: number }): Promise<Blob> {
-  const isJpeg = original.type === 'image/jpeg' || /\.(jpe?g|jfif)$/i.test(original.name);
-  if (!isJpeg) return edited;
-  try {
-    const { default: piexif } = await import('piexifjs');
-    const exif = piexif.load(await blobToDataUrl(await original.blob()));
-    exif['0th'] = { ...exif['0th'], [piexif.ImageIFD.Orientation]: 1 };
-    exif.Exif = { ...exif.Exif, [piexif.ExifIFD.PixelXDimension]: size.width, [piexif.ExifIFD.PixelYDimension]: size.height };
-    exif['1st'] = {};
-    exif.thumbnail = null;
-    const result = piexif.insert(piexif.dump(exif), await blobToDataUrl(edited));
-    return dataUrlToBlob(result);
-  } catch (error) {
-    console.warn('Métadonnées EXIF non recopiées', error);
-    return edited;
-  }
+export async function copyMetadata(item: MediaItem, edited: Blob, size: { width: number; height: number }): Promise<Blob> {
+  const original = new Uint8Array(await (await item.file.blob()).arrayBuffer());
+  const block = readExifBlock(original);
+  const exif = (block && adaptExifBlock(block, size)) ?? buildExifBlock(item);
+  const xmp = readXmp(original);
+  const result = insertMetadata(new Uint8Array(await edited.arrayBuffer()), { exif, xmp: xmp && adaptXmp(xmp), iptc: readIptc(original) });
+  return new Blob([result as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' });
 }

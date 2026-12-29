@@ -2,18 +2,21 @@ import L from 'leaflet';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
 import 'leaflet/dist/leaflet.css';
-import { Images, List, MapPin, Scan, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { BadgeSettings, MapStyle, MediaItem } from '../types';
+import { ArrowLeft, Images, List, MapPin, Maximize2, Minimize2, Scan, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { BadgeSettings, MapStyle, MediaItem, PlaceLayout } from '../types';
 import { formatCoordinates, formatCount } from '../lib/format';
 import { getCachedPlaceName, reversePlaceName } from '../lib/geocode';
-import { sortItems } from '../lib/library';
+import { groupItems, sortItems } from '../lib/library';
 import { cityLabel, FAR_AWAY_LABEL, groupByCountry, nearestCity, useCityIndex, type CityIndex, type PlaceCity, type PlaceCountry } from '../lib/places';
 import { TILE_LAYERS } from '../lib/mapTiles';
+import { TILE_SIZES } from '../lib/settings';
 import { getThumbnail, peekThumbnail } from '../lib/thumbnails';
+import { cn, isTyping } from '../lib/utils';
 import Gallery, { type SelectGesture } from './Gallery';
 import { PlacesList } from './PlacesList';
-import { IconButton } from './ui/Button';
+import { TileSizeControl } from './TileSizeControl';
+import { Button, IconButton } from './ui/Button';
 
 interface PlaceGroup {
   lat: number;
@@ -157,6 +160,27 @@ function PlaceTitle({ place, enabled, cities }: { place: SelectedPlace; enabled:
 const FLOATING_BUTTON =
   'inline-flex h-9 items-center gap-2 rounded-full border border-line bg-surface/95 px-3.5 text-sm font-medium text-ink shadow-md backdrop-blur-sm hover:bg-surface';
 
+/**
+ * Échap ferme le lieu ouvert, sauf si la touche a déjà un autre rôle : fenêtre, visionneuse ou menu
+ * ouvert, sélection en cours, vignettes tenues. Écoute posée une fois, avant celles de ces éléments :
+ * ils sont donc encore à l'écran quand elle s'exécute.
+ */
+function useEscapeToMap(active: boolean, onEscape: () => void) {
+  const latest = useRef({ active, onEscape });
+  useEffect(() => {
+    latest.current = { active, onEscape };
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !latest.current.active || isTyping(event.target)) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]') || document.documentElement.classList.contains('is-dragging-tiles')) return;
+      latest.current.onEscape();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+}
+
 interface PlacesViewProps {
   items: MediaItem[];
   favorites: ReadonlySet<string>;
@@ -164,13 +188,39 @@ interface PlacesViewProps {
   badges: BadgeSettings;
   mapStyle: MapStyle;
   placeNames: boolean;
+  /** Photos d'un lieu à côté de la carte, ou en grand à sa place. */
+  layout: PlaceLayout;
+  onLayoutChange: (layout: PlaceLayout) => void;
+  /** Taille des vignettes d'un lieu affiché en grand, la même que dans la galerie. */
+  tileSize: number;
+  onResize: (delta: number) => void;
+  /** Photos affichées en grand, dans l'ordre (null : la carte est visible). */
+  onFullChange: (items: MediaItem[] | null) => void;
   onOpen: (items: MediaItem[], item: MediaItem) => void;
   onToggleSelect: (item: MediaItem, gesture: SelectGesture, context: MediaItem[]) => void;
+  onToggleGroup: (items: MediaItem[]) => void;
   onContextMenu?: (item: MediaItem, point: { x: number; y: number }) => void;
   onBeginDrag?: (item: MediaItem, event: PointerEvent) => void;
 }
 
-export default function PlacesView({ items, favorites, selection, badges, mapStyle, placeNames, onOpen, onToggleSelect, onContextMenu, onBeginDrag }: PlacesViewProps) {
+export default function PlacesView({
+  items,
+  favorites,
+  selection,
+  badges,
+  mapStyle,
+  placeNames,
+  layout,
+  onLayoutChange,
+  tileSize,
+  onResize,
+  onFullChange,
+  onOpen,
+  onToggleSelect,
+  onToggleGroup,
+  onContextMenu,
+  onBeginDrag,
+}: PlacesViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const clusterRef = useRef<L.MarkerClusterGroup | null>(null);
@@ -179,6 +229,9 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
   const [selected, setSelected] = useState<SelectedPlace | null>(null);
   const [bounds, setBounds] = useState<L.LatLngBounds | null>(null);
   const [listOpen, setListOpen] = useState(false);
+  /** Carte cachée par un lieu affiché en grand : la zone retenue ne bouge plus. */
+  const coveredRef = useRef(false);
+  const panelRef = useRef<HTMLElement>(null);
   /** Cadrage à faire une fois le panneau ouvert (ville choisie dans la liste). */
   const pendingFitRef = useRef<L.LatLngBounds | null>(null);
 
@@ -214,7 +267,9 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
     const observer = new ResizeObserver(() => map.invalidateSize());
     observer.observe(container);
     // Zone affichée : sert au bouton « Afficher les … de cette zone ».
-    const onMove = () => setBounds(map.getBounds());
+    const onMove = () => {
+      if (!coveredRef.current) setBounds(map.getBounds());
+    };
     map.on('moveend', onMove);
     onMove();
 
@@ -258,38 +313,6 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
     }
   }, [groups, geoKey]);
 
-  // Garde le lieu choisi visible quand un panneau latéral réduit la carte.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const timer = setTimeout(() => {
-      map.invalidateSize();
-      const fit = pendingFitRef.current;
-      pendingFitRef.current = null;
-      if (fit) map.fitBounds(fit, { padding: [70, 70], maxZoom: 13 });
-      else if (selected) map.panInside([selected.lat, selected.lon], { padding: [90, 90] });
-    }, 50);
-    return () => clearTimeout(timer);
-  }, [selected, listOpen]);
-
-  // Villes connues hors ligne : chargées quand on ouvre la liste ou un lieu.
-  const cities = useCityIndex(listOpen || selected !== null);
-  const countries = useMemo(() => (listOpen && cities ? groupByCountry(groups, cities) : null), [listOpen, cities, groups]);
-
-  const selectCity = (city: PlaceCity, country: PlaceCountry) => {
-    const fit = L.latLngBounds(city.items.map((item) => [item.lat!, item.lon!]));
-    const center = fit.getCenter();
-    pendingFitRef.current = fit;
-    setSelected({
-      items: sortItems(city.items, 'date-desc'),
-      lat: center.lat,
-      lon: center.lng,
-      city: { key: city.key, label: country.code ? `${city.name}, ${country.name}` : FAR_AWAY_LABEL },
-    });
-    // Sur un petit écran, la liste laisse la place aux photos.
-    if (window.innerWidth < 768) setListOpen(false);
-  };
-
   // Éléments de la zone affichée.
   const areaItems = useMemo(() => {
     if (!bounds) return [];
@@ -311,13 +334,75 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
     () => (selected?.area ? areaSorted : (selected?.items.filter((item) => visibleIds.has(item.id)) ?? [])),
     [selected, visibleIds, areaSorted],
   );
-  const panelGroups = useMemo(() => (panelItems.length > 0 ? [{ key: 'place', label: null, items: panelItems }] : []), [panelItems]);
+  const open = selected !== null && panelItems.length > 0;
+  const full = open && layout === 'full';
+  // En grand, les photos sont rangées par mois comme dans la galerie ; à côté de la carte, d'un seul tenant.
+  const panelGroups = useMemo(() => {
+    if (panelItems.length === 0) return [];
+    return full ? groupItems(panelItems, 'date-desc') : [{ key: 'place', label: null, items: panelItems }];
+  }, [panelItems, full]);
+
+  const close = () => setSelected(null);
+  useEscapeToMap(open && selection === null, close);
+
+  // Avant que la carte ne change de taille : l'ensemble affiché reste celui qu'on a ouvert.
+  useLayoutEffect(() => {
+    coveredRef.current = full;
+  }, [full]);
+
+  // La carte cachée ne garde pas le clavier.
+  useEffect(() => {
+    if (full) panelRef.current?.focus({ preventScroll: true });
+  }, [full]);
+
+  useEffect(() => {
+    onFullChange(full ? panelItems : null);
+  }, [full, panelItems, onFullChange]);
+  useEffect(() => () => onFullChange(null), [onFullChange]);
+
+  // Garde le lieu choisi visible quand un panneau latéral réduit la carte.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const timer = setTimeout(() => {
+      map.invalidateSize();
+      const fit = pendingFitRef.current;
+      pendingFitRef.current = null;
+      if (fit) map.fitBounds(fit, { padding: [70, 70], maxZoom: 13 });
+      else if (selected) map.panInside([selected.lat, selected.lon], { padding: [90, 90] });
+      // Retour à la carte : la zone a pu changer pendant qu'elle était cachée.
+      if (!full) setBounds((current) => (current?.equals(map.getBounds()) ? current : map.getBounds()));
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [selected, listOpen, full]);
+
+  // Villes connues hors ligne : chargées quand on ouvre la liste ou un lieu.
+  const cities = useCityIndex(listOpen || selected !== null);
+  const countries = useMemo(() => (listOpen && cities ? groupByCountry(groups, cities) : null), [listOpen, cities, groups]);
+
+  const selectCity = (city: PlaceCity, country: PlaceCountry) => {
+    const fit = L.latLngBounds(city.items.map((item) => [item.lat!, item.lon!]));
+    const center = fit.getCenter();
+    pendingFitRef.current = fit;
+    setSelected({
+      items: sortItems(city.items, 'date-desc'),
+      lat: center.lat,
+      lon: center.lng,
+      city: { key: city.key, label: country.code ? `${city.name}, ${country.name}` : FAR_AWAY_LABEL },
+    });
+    // Sur un petit écran, la liste laisse la place aux photos.
+    if (window.innerWidth < 768) setListOpen(false);
+  };
 
   return (
     <div className="relative isolate flex h-[calc(100vh-4rem)] overflow-hidden border-t border-line">
-      {listOpen && <PlacesList countries={countries} activeKey={selected?.city?.key ?? null} onSelect={selectCity} onClose={() => setListOpen(false)} />}
+      {listOpen && (
+        <div className="contents" inert={full}>
+          <PlacesList countries={countries} activeKey={selected?.city?.key ?? null} onSelect={selectCity} onClose={() => setListOpen(false)} />
+        </div>
+      )}
 
-      <div className="relative min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1" inert={full}>
         <div ref={containerRef} className="absolute inset-0 z-0" aria-label="Carte des photos" />
 
         {groups.length > 0 && (
@@ -352,13 +437,29 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
         )}
       </div>
 
-      {selected && panelItems.length > 0 && (
+      {open && (
         <aside
+          ref={panelRef}
+          tabIndex={-1}
           aria-label={selected.area ? 'Photos de cette zone' : 'Photos de ce lieu'}
-          className="absolute inset-y-0 right-0 z-[500] flex w-full max-w-[440px] animate-slide-in-right flex-col border-l border-line bg-paper shadow-2xl md:relative md:animate-none md:shadow-none"
+          className={cn(
+            'z-[500] flex flex-col bg-paper outline-none',
+            full
+              ? 'absolute inset-0 animate-fade-in'
+              : 'absolute inset-y-0 right-0 w-full max-w-[440px] animate-slide-in-right border-l border-line shadow-2xl md:relative md:animate-none md:shadow-none',
+          )}
         >
-          <div className="flex shrink-0 items-start gap-3 px-5 pt-4 pb-3">
-            {selected.area ? <Scan className="mt-1 size-5 shrink-0 text-accent" /> : <MapPin className="mt-1 size-5 shrink-0 text-pin" />}
+          <div className={cn('flex shrink-0 gap-3', full ? 'flex-wrap items-center border-b border-line px-4 py-3 sm:px-6' : 'items-start px-5 pt-4 pb-3')}>
+            {full && (
+              <Button size="sm" icon={<ArrowLeft className="size-4" />} title="Revenir à la carte (Échap)" className="mr-1" onClick={close}>
+                Carte
+              </Button>
+            )}
+            {selected.area ? (
+              <Scan className={cn('size-5 shrink-0 text-accent', !full && 'mt-1')} />
+            ) : (
+              <MapPin className={cn('size-5 shrink-0 text-pin', !full && 'mt-1')} />
+            )}
             <div className="min-w-0 flex-1">
               {selected.area ? (
                 <AreaTitle count={panelItems.length} />
@@ -366,26 +467,35 @@ export default function PlacesView({ items, favorites, selection, badges, mapSty
                 <PlaceTitle place={{ ...selected, items: panelItems }} enabled={placeNames} cities={cities} />
               )}
             </div>
-            <IconButton label="Fermer" onClick={() => setSelected(null)}>
-              <X />
-            </IconButton>
+            {full && <TileSizeControl value={tileSize} onChange={(value) => onResize(value - tileSize)} />}
+            <div className="flex">
+              <IconButton label={full ? 'Afficher à côté de la carte' : 'Afficher en grand'} onClick={() => onLayoutChange(full ? 'side' : 'full')}>
+                {full ? <Minimize2 /> : <Maximize2 />}
+              </IconButton>
+              {!full && (
+                <IconButton label="Fermer" onClick={close}>
+                  <X />
+                </IconButton>
+              )}
+            </div>
           </div>
-          <div className="scrollbar-thin flex-1 overflow-y-auto px-5 pb-6">
+          <div className={cn('scrollbar-thin flex-1 overflow-y-auto', full ? 'px-4 pt-4 pb-10 sm:px-6' : 'px-5 pb-6')}>
             <Gallery
               groups={panelGroups}
               favorites={favorites}
               selection={selection}
               badges={badges}
-              rowHeight={120}
+              rowHeight={full ? TILE_SIZES[tileSize] : 120}
               onOpen={(item) => onOpen(panelItems, item)}
               onToggleSelect={(item, gesture) => onToggleSelect(item, gesture, panelItems)}
+              onToggleGroup={full ? onToggleGroup : undefined}
+              onResize={full ? onResize : undefined}
               onContextMenu={onContextMenu}
               onBeginDrag={onBeginDrag}
             />
           </div>
         </aside>
       )}
-
     </div>
   );
 }

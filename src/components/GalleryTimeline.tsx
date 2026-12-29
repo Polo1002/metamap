@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { APP_HEADER_HEIGHT, STATUS_BAR_HEIGHT, useScrollPosition, type ScrollFrame } from '../hooks/useGalleryScroll';
 import { headerAt, headerBlocks, type GalleryLayout } from '../lib/galleryLayout';
 
@@ -122,7 +122,15 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
     goToHeader(target);
   };
 
-  if (headers.length < 2 || track <= 0) return null;
+  const shown = headers.length > 1 && track > 0;
+  // L'ascenseur de la fenêtre laisse la place à la frise (voir index.css), et revient avec les autres pages.
+  useLayoutEffect(() => {
+    if (!shown) return;
+    document.documentElement.classList.add('has-timeline');
+    return () => document.documentElement.classList.remove('has-timeline');
+  }, [shown]);
+
+  if (!shown) return null;
 
   return (
     <div

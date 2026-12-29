@@ -185,8 +185,25 @@ export function unfreezeStorage() {
   }
 }
 
+/** Enregistrements envoyés à l'application, pas encore confirmés ; chacun dit s'il a réussi. */
+const sending = new Set<Promise<boolean>>();
+
 function send(key: string, json: string) {
-  fileBackend?.set(key, json).catch((error: unknown) => reportError(`Impossible d’enregistrer « ${key} » : ${errorText(error)}`));
+  if (!fileBackend) return;
+  const sent = fileBackend.set(key, json).then(
+    () => true,
+    (error: unknown) => {
+      reportError(`Impossible d’enregistrer « ${key} » : ${errorText(error)}`);
+      return false;
+    },
+  );
+  sending.add(sent);
+  void sent.then(() => sending.delete(sent));
+}
+
+/** Attend que tout ce qui a été envoyé soit dans le fichier de l'application ; faux si l'un a échoué. */
+export async function storageSaved(): Promise<boolean> {
+  return (await Promise.all(sending)).every(Boolean);
 }
 
 function readRaw(key: string): string | null {

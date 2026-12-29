@@ -12,14 +12,14 @@ const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright
 
 export const TILE_LAYERS: Record<MapStyle, TileLayerConfig> = {
   fr: {
-    label: 'OpenStreetMap France (noms en français)',
+    label: 'Noms en français',
     url: 'https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
     attribution: `${OSM_ATTRIBUTION}, fond <a href="https://www.openstreetmap.fr/" target="_blank" rel="noreferrer">OSM France</a>`,
     maxZoom: 20,
     language: 'fr',
   },
   osm: {
-    label: 'OpenStreetMap standard (noms locaux)',
+    label: 'Noms locaux',
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: OSM_ATTRIBUTION,
     maxZoom: 19,

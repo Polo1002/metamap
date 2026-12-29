@@ -39,7 +39,13 @@ export function useUndoStack() {
     return entry.label;
   }, [undoEntry]);
 
-  return { record, undoEntry, undo, undoLabel };
+  /** Oublie tout : les actions d'avant visaient des fichiers qui ont changé de place. */
+  const clearUndo = useCallback(() => {
+    undoRef.current = [];
+    setUndoLabel(null);
+  }, []);
+
+  return { record, undoEntry, undo, undoLabel, clearUndo };
 }
 
 export type RecordUndo = ReturnType<typeof useUndoStack>['record'];

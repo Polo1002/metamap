@@ -144,6 +144,27 @@ export async function readCachedUnder(prefix: string): Promise<Map<string, Cache
 }
 
 /**
+ * Enregistre des fiches sans toucher aux autres : pendant une longue lecture, ce qui est déjà lu est
+ * gardé même si elle s'arrête en route.
+ */
+export async function putCached(records: readonly CachedRecord[]): Promise<void> {
+  const db = await openDatabase();
+  if (!db || records.length === 0) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const transaction = db.transaction(STORE, 'readwrite');
+      const store = transaction.objectStore(STORE);
+      for (const record of records) store.put(record);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
  * Met à jour les fiches d'un dossier : enregistre les nouvelles et efface celles des fichiers qui
  * n'y sont plus. Celles des sous-dossiers illisibles (`unreadable`) sont gardées.
  */

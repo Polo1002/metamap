@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { hidesDir, placeFolder, renamePrefix, uniqueLabel, validateFolders } from './linkedFolders';
+import { dirOfPath, hidesDir, pathOfDir, placeFolder, renamePrefix, uniqueLabel, validateFolders } from './linkedFolders';
 
 describe('dossiers suivis', () => {
   it('donne un nom unique', () => {
     expect(uniqueLabel('Photos', '/Users/a/Photos', new Set())).toBe('Photos');
     expect(uniqueLabel('Photos', '/Volumes/Disque/Photos', new Set(['Photos']))).toBe('Photos (Disque)');
     expect(uniqueLabel('Photos', '/Volumes/Disque/Photos', new Set(['Photos', 'Photos (Disque)']))).toBe('Photos (Disque) 2');
+  });
+
+  it('passe du disque à la bibliothèque, par le dossier suivi le plus proche', () => {
+    const folders = [
+      { path: '/Users/a', label: 'a' },
+      { path: '/Users/a/Library/CloudStorage/Drive', label: 'Drive' },
+    ];
+    expect(dirOfPath('/Users/a/Library/CloudStorage/Drive/Photos', folders)).toBe('Drive/Photos');
+    expect(dirOfPath('/Users/a/Photos', folders)).toBe('a/Photos');
+    expect(dirOfPath('/Volumes/Disque', folders)).toBeNull();
+    expect(pathOfDir('Drive/Photos', folders)).toBe('/Users/a/Library/CloudStorage/Drive/Photos');
   });
 
   it('renomme les identifiants d’un dossier, et seulement les siens', () => {

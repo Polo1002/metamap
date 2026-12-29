@@ -1852,6 +1852,7 @@ name = "metamap"
 version = "2.0.0"
 dependencies = [
  "dispatch2",
+ "libc",
  "objc2",
  "objc2-av-foundation",
  "objc2-core-foundation",

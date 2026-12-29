@@ -1,0 +1,149 @@
+# Noms français des grandes villes dont GeoNames donne le nom anglais ou local : pays, nom dans villes.tsv, nom français.
+GB	London	Londres
+GB	Edinburgh	Édimbourg
+GB	Dover	Douvres
+GB	Canterbury	Cantorbéry
+BE	Brussels	Bruxelles
+BE	Antwerp	Anvers
+BE	Gent	Gand
+BE	Brugge	Bruges
+BE	Leuven	Louvain
+BE	Kortrijk	Courtrai
+BE	Mechelen	Malines
+BE	Ieper	Ypres
+BE	Aalst	Alost
+NL	The Hague	La Haye
+NL	Leiden	Leyde
+DE	Köln	Cologne
+DE	Hamburg	Hambourg
+DE	Frankfurt am Main	Francfort
+DE	Freiburg	Fribourg-en-Brisgau
+DE	Regensburg	Ratisbonne
+DE	Aachen	Aix-la-Chapelle
+DE	Dresden	Dresde
+DE	Mainz	Mayence
+DE	Trier	Trèves
+DE	Konstanz	Constance
+DE	Saarbrücken	Sarrebruck
+DE	Augsburg	Augsbourg
+DE	Hannover	Hanovre
+DE	Bremen	Brême
+DE	Lübeck	Lubeck
+DE	Koblenz	Coblence
+DE	Würzburg	Wurtzbourg
+DE	Speyer	Spire
+CH	Geneva	Genève
+CH	Zürich	Zurich
+CH	Basel	Bâle
+CH	Bern	Berne
+CH	Luzern	Lucerne
+CH	Sankt Gallen	Saint-Gall
+CH	Schaffhausen	Schaffhouse
+CH	Solothurn	Soleure
+CH	Sitten	Sion
+AT	Vienna	Vienne
+AT	Salzburg	Salzbourg
+IT	Venice	Venise
+IT	Genoa	Gênes
+IT	Bologna	Bologne
+IT	Verona	Vérone
+IT	Padua	Padoue
+IT	Treviso	Trévise
+IT	Vicenza	Vicence
+IT	Mantua	Mantoue
+IT	Ferrara	Ferrare
+IT	Ravenna	Ravenne
+IT	Modena	Modène
+IT	Parma	Parme
+IT	Piacenza	Plaisance
+IT	Cremona	Crémone
+IT	Bergamo	Bergame
+IT	Como	Côme
+IT	Trento	Trente
+IT	Siena	Sienne
+IT	Pisa	Pise
+IT	Lucca	Lucques
+IT	Livorno	Livourne
+IT	Perugia	Pérouse
+IT	Ancona	Ancône
+IT	Palermo	Palerme
+IT	Catania	Catane
+IT	Messina	Messine
+IT	Siracusa	Syracuse
+IT	Taranto	Tarente
+IT	Salerno	Salerne
+IT	Agrigento	Agrigente
+IT	Ventimiglia	Vintimille
+IT	Savona	Savone
+IT	Novara	Novare
+VA	Vatican City	Vatican
+SM	San Marino	Saint-Marin
+ES	Barcelona	Barcelone
+ES	Sevilla	Séville
+ES	Granada	Grenade
+ES	Córdoba	Cordoue
+ES	Zaragoza	Saragosse
+ES	Cadiz	Cadix
+ES	Donostia / San Sebastián	Saint-Sébastien
+ES	Santiago de Compostela	Saint-Jacques-de-Compostelle
+ES	Pamplona	Pampelune
+ES	Girona	Gérone
+ES	Tarragona	Tarragone
+ES	Toledo	Tolède
+ES	Salamanca	Salamanque
+ES	Segovia	Ségovie
+ES	Cartagena	Carthagène
+ES	Lleida	Lérida
+ES	Figueres	Figueras
+ES	A Coruña	La Corogne
+PT	Lisbon	Lisbonne
+DK	Copenhagen	Copenhague
+PL	Warsaw	Varsovie
+PL	Kraków	Cracovie
+PL	Gdańsk	Gdansk
+RO	Bucharest	Bucarest
+GR	Athens	Athènes
+GR	Thessaloníki	Thessalonique
+GR	Corfu	Corfou
+GR	Piraeus	Le Pirée
+GR	Pátra	Patras
+MT	Valletta	La Valette
+CY	Nicosia	Nicosie
+RU	Moscow	Moscou
+RU	Saint Petersburg	Saint-Pétersbourg
+UA	Odesa	Odessa
+EG	Cairo	Le Caire
+EG	Alexandria	Alexandrie
+EG	Luxor	Louxor
+MA	Marrakesh	Marrakech
+MA	Tangier	Tanger
+MA	Fes	Fès
+MA	Meknes	Meknès
+DZ	Algiers	Alger
+ZA	Cape Town	Le Cap
+IL	Jerusalem	Jérusalem
+IL	Tel Aviv	Tel-Aviv
+LB	Beirut	Beyrouth
+SY	Damascus	Damas
+IQ	Baghdad	Bagdad
+IR	Tehran	Téhéran
+AE	Dubai	Dubaï
+AE	Abu Dhabi	Abou Dabi
+SA	Riyadh	Riyad
+NP	Kathmandu	Katmandou
+SG	Singapore	Singapour
+VN	Hanoi	Hanoï
+VN	Ho Chi Minh City	Hô Chi Minh-Ville
+CN	Beijing	Pékin
+KR	Seoul	Séoul
+PH	Manila	Manille
+US	New York City	New York
+US	Philadelphia	Philadelphie
+US	New Orleans	La Nouvelle-Orléans
+MX	Mexico City	Mexico
+CU	Havana	La Havane
+GT	Guatemala City	Guatemala
+PA	Panama City	Panama
+DO	Santo Domingo	Saint-Domingue
+CO	Cartagena	Carthagène
+IS	Reykjavík	Reykjavik

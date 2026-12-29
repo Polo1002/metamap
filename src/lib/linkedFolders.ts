@@ -48,6 +48,18 @@ export async function placeFolder(
   return { owner, absorbed, separate };
 }
 
+/** Chemin sur le disque d'un dossier de la bibliothèque, et inversement ; null s'il n'est pas suivi. */
+export function pathOfDir(dir: string, folders: readonly LinkedFolder[]): string | null {
+  const linked = folders.find((folder) => isUnder(dir, folder.label));
+  return linked ? linked.path + dir.slice(linked.label.length) : null;
+}
+
+export function dirOfPath(path: string, folders: readonly LinkedFolder[]): string | null {
+  // Un dossier suivi peut en contenir un autre, suivi à part : le plus proche est le bon.
+  const [linked] = folders.filter((folder) => isUnder(path, folder.path)).sort((a, b) => b.path.length - a.path.length);
+  return linked ? linked.label + path.slice(linked.path.length) : null;
+}
+
 /** Remplace le début d'un identifiant (dossier renommé dans la bibliothèque). */
 export function renamePrefix(id: string, from: string, to: string): string {
   return isUnder(id, from) ? to + id.slice(from.length) : id;

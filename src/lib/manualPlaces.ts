@@ -59,6 +59,16 @@ export function renamePlaceIds(places: ManualPlaces, rename: (id: string) => str
   return Object.fromEntries(entries.map(([id, place]) => [rename(id), place]));
 }
 
+/** Lieux de fichiers retrouvés ailleurs. Un lieu déjà donné au fichier d'arrivée est gardé. */
+export function relinkPlaces(places: ManualPlaces, links: ReadonlyMap<string, string>): ManualPlaces {
+  const entries = Object.entries(places);
+  const moved = entries.filter(([id]) => links.has(id));
+  if (moved.length === 0) return places;
+  const next = Object.fromEntries(entries.filter(([id]) => !links.has(id)));
+  for (const [id, place] of moved) next[links.get(id)!] ??= place;
+  return next;
+}
+
 // ---------------------------------------------------------------------------
 // Suggestions : le lieu des photos prises peu avant ou peu après
 // ---------------------------------------------------------------------------
@@ -129,9 +139,10 @@ export function searchCities(index: CityIndex, query: string, limit = 8): CityMa
   const starts: number[] = [];
   const contains: number[] = [];
   for (let city = 0; city < index.names.length; city++) {
-    const name = normalizeText(index.names[city]).replace(/[-']/g, ' ');
-    if (name.startsWith(wanted)) starts.push(city);
-    else if (name.includes(wanted)) contains.push(city);
+    // « Londres » comme « London ».
+    const names = [...new Set([index.names[city], index.originalNames[city]])].map((name) => normalizeText(name).replace(/[-']/g, ' '));
+    if (names.some((name) => name.startsWith(wanted))) starts.push(city);
+    else if (names.some((name) => name.includes(wanted))) contains.push(city);
   }
   // L'étendue estimée croît avec la population : elle sert à classer.
   const byPopulation = (a: number, b: number) => index.radii[b] - index.radii[a];

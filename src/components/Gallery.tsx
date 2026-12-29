@@ -69,7 +69,8 @@ function useThumbnail(item: MediaItem, visible: boolean, priority: () => number)
   return { thumbnail: null, failed: false };
 }
 
-function Badge({ children, title, struck }: { children: ReactNode; title: string; struck?: boolean }) {
+/** Pictogramme posé sur une vignette ; aussi montré en exemple dans les réglages. */
+export function Badge({ children, title, struck }: { children: ReactNode; title: string; struck?: boolean }) {
   return (
     <span
       title={title}

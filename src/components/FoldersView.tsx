@@ -1,4 +1,4 @@
-import { ChevronRight, Folder, FolderMinus, FolderPlus, FolderSearch, FolderX, RefreshCw } from 'lucide-react';
+import { ChevronRight, Folder, FolderMinus, FolderPlus, FolderSearch, FolderTree, FolderX, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { MediaItem } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
@@ -9,7 +9,10 @@ import { EmptyView } from './EmptyStates';
 import { Button } from './ui/Button';
 import { Switch } from './ui/Switch';
 import type { FolderProblem, LinkedFolder } from '../hooks/useLibrary';
+import type { Organizer } from '../hooks/library/useOrganizer';
 import { isDesktopApp } from '../platform/desktop';
+import { OrganizeHistory, OrganizeProgress } from './organize/OrganizeHistory';
+import OrganizeView from './organize/OrganizeView';
 
 interface FoldersViewProps {
   items: MediaItem[];
@@ -23,6 +26,9 @@ interface FoldersViewProps {
   onRefreshFolder?: (path: string) => void;
   onRevealFolder?: (path: string) => void;
   onForgetFolder?: (path: string) => void;
+  /** Application Mac : rangement en vrais dossiers. `reading` : une lecture est en cours. */
+  organizer?: Organizer;
+  reading?: boolean;
 }
 
 function FolderRow({
@@ -32,6 +38,7 @@ function FolderRow({
   expanded,
   onToggleExpanded,
   onSetExcluded,
+  onOrganize,
 }: {
   node: FolderNode;
   depth: number;
@@ -39,6 +46,7 @@ function FolderRow({
   expanded: ReadonlySet<string>;
   onToggleExpanded: (path: string) => void;
   onSetExcluded: (dir: string, value: boolean) => void;
+  onOrganize?: (dir: string) => void;
 }) {
   const isOpen = expanded.has(node.path);
   const hiddenHere = excluded.includes(node.path);
@@ -47,7 +55,7 @@ function FolderRow({
 
   return (
     <li>
-      <div className={cn('flex h-11 items-center gap-2 rounded-lg pr-2 hover:bg-surface-2', !shown && 'text-faint')} style={{ paddingLeft: 8 + depth * 20 }}>
+      <div className={cn('group flex h-11 items-center gap-2 rounded-lg pr-2 hover:bg-surface-2', !shown && 'text-faint')} style={{ paddingLeft: 8 + depth * 20 }}>
         {node.children.length > 0 ? (
           <button
             type="button"
@@ -63,6 +71,11 @@ function FolderRow({
         )}
         <Folder className={cn('size-[18px] shrink-0', shown ? 'text-muted' : 'text-faint')} />
         <span className={cn('min-w-0 flex-1 truncate', !shown && 'line-through decoration-line-strong')}>{node.name}</span>
+        {onOrganize && shown && (
+          <Button size="sm" variant="ghost" className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onOrganize(node.path)}>
+            Ranger…
+          </Button>
+        )}
         <span className="hidden text-sm text-muted tabular-nums sm:inline">{formatCount(node.count, 'élément')}</span>
         <span className="hidden w-20 text-right text-sm text-faint tabular-nums md:inline">{formatBytes(node.size)}</span>
         <span className="ml-2" title={hiddenByParent ? 'Un dossier parent est masqué' : undefined}>
@@ -80,6 +93,7 @@ function FolderRow({
               expanded={expanded}
               onToggleExpanded={onToggleExpanded}
               onSetExcluded={onSetExcluded}
+              onOrganize={onOrganize}
             />
           ))}
         </ul>
@@ -132,6 +146,8 @@ export default function FoldersView({
   onRefreshFolder,
   onRevealFolder,
   onForgetFolder,
+  organizer,
+  reading = false,
 }: FoldersViewProps) {
   const tree = useMemo(() => buildFolderTree(items), [items]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(tree.map((node) => node.path)));
@@ -144,8 +160,27 @@ export default function FoldersView({
       return next;
     });
 
+  /** Dossier dont on prépare le rangement. */
+  const [organizing, setOrganizing] = useState<string | null>(null);
+
   const missingFolders = folders.filter((folder) => missing?.has(folder.path));
   const linkedByLabel = new Map(folders.map((folder) => [folder.label, folder]));
+
+  if (organizer && organizing) {
+    return (
+      <OrganizeView
+        key={organizing}
+        dir={organizing}
+        items={items}
+        folders={folders}
+        excluded={excluded}
+        organizer={organizer}
+        reading={reading}
+        onOpen={setOrganizing}
+        onClose={() => setOrganizing(null)}
+      />
+    );
+  }
 
   if (tree.length === 0 && missingFolders.length > 0) {
     return (
@@ -181,6 +216,7 @@ export default function FoldersView({
 
       <div className="flex flex-col gap-5">
         <MissingFolders folders={missingFolders} missing={missing} onForget={onForgetFolder} />
+        {organizer?.status && <OrganizeProgress status={organizer.status} onCancel={organizer.cancel} />}
         {tree.map((root) => {
           const hiddenCount = items.filter((item) => isUnder(item.id, root.path) && isExcluded(item.id, excluded)).length;
           const linked = linkedByLabel.get(root.path);
@@ -197,6 +233,11 @@ export default function FoldersView({
                 </div>
                 {linked ? (
                   <>
+                    {organizer && !missing?.has(linked.path) && (
+                      <Button size="sm" variant="secondary" icon={<FolderTree className="size-4" />} onClick={() => setOrganizing(root.path)} title="Répartir les photos dans des dossiers par date et par lieu">
+                        Ranger…
+                      </Button>
+                    )}
                     <Button size="sm" variant="ghost" icon={<FolderSearch className="size-4" />} onClick={() => onRevealFolder?.(linked.path)}>
                       Afficher dans le Finder
                     </Button>
@@ -214,11 +255,12 @@ export default function FoldersView({
                 </Button>
               </header>
               <ul className="p-2">
-                <FolderRow node={root} depth={0} excluded={excluded} expanded={expanded} onToggleExpanded={toggleExpanded} onSetExcluded={onSetExcluded} />
+                <FolderRow node={root} depth={0} excluded={excluded} expanded={expanded} onToggleExpanded={toggleExpanded} onSetExcluded={onSetExcluded} onOrganize={organizer && linked && !missing?.has(linked.path) ? setOrganizing : undefined} />
               </ul>
             </section>
           );
         })}
+        {organizer && <OrganizeHistory organizer={organizer} />}
       </div>
     </div>
   );

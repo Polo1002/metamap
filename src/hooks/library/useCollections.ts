@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
 import type { Album, MediaItem } from '../../types';
 import { keepMarks, matchesMark, renameMarks, validateMarks, withMarks, type FileMarks } from '../../lib/fileMarks';
+import { keepFingerprints, renameFingerprints, validateFingerprints, type Fingerprint, type Fingerprints } from '../../lib/fileTracking';
 import { formatCount } from '../../lib/format';
-import { renamePrefix } from '../../lib/linkedFolders';
-import { renamePlaceIds, snapshotPlaces, validateManualPlaces, withPlaces, type ManualPlace, type ManualPlaces } from '../../lib/manualPlaces';
+import { relinkPlaces, renamePlaceIds, snapshotPlaces, validateManualPlaces, withPlaces, type ManualPlace, type ManualPlaces } from '../../lib/manualPlaces';
 import { isStringArray, readStored, usePersistentState } from '../../lib/storage';
 import { createId } from '../../lib/utils';
 import type { ToastInput } from '../../components/ui/Toaster';
@@ -12,7 +12,8 @@ import type { RecordUndo, UndoEntry } from './useUndoStack';
 /**
  * Ce que l'utilisateur range lui-même, enregistré d'une session à l'autre : favoris, corbeille,
  * éléments supprimés (version web), albums et lieux ajoutés à la main. Chaque action peut être
- * défaite (⌘Z).
+ * défaite (⌘Z). Les empreintes gardées à côté servent à retrouver un fichier déplacé hors de MetaMap
+ * (voir `useFileTracking.ts`).
  */
 
 function validateAlbums(value: unknown): Album[] | undefined {
@@ -57,7 +58,13 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
   const [albums, setAlbums] = usePersistentState<Album[]>('albums', () => readStored('albums', [], validateAlbums));
   const [manualPlaces, setManualPlaces] = usePersistentState<ManualPlaces>('manualPlaces', () => readStored('manualPlaces', {}, validateManualPlaces));
 
+  const [fingerprints, setFingerprints] = usePersistentState<Fingerprints>('fingerprints', () => readStored('fingerprints', {}, validateFingerprints));
+
   const favorites = useMemo(() => new Set(favoriteList), [favoriteList]);
+  /** Fichiers à suivre s'ils changent de place : ceux que l'utilisateur a rangés quelque part. */
+  const tracked = useMemo(() => new Set([...favoriteList, ...albums.flatMap((album) => album.mediaIds), ...Object.keys(manualPlaces)]), [favoriteList, albums, manualPlaces]);
+  /** Tout ce qui est passé par la corbeille ou a été masqué, même si un autre fichier a pris ce nom. */
+  const discarded = useMemo(() => new Set([...trashList, ...hiddenList]), [trashList, hiddenList]);
   /** Sans les éléments qui ne sont pas le fichier mis à la corbeille (autre carte, mêmes noms). */
   const trash = useMemo(() => {
     const ids = new Set(trashList);
@@ -86,16 +93,39 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
 
   /** Dossier renommé dans la bibliothèque : ses identifiants changent partout. */
   const renameIds = useCallback(
-    (from: string, to: string) => {
-      const rename = (list: string[]) => list.map((id) => renamePrefix(id, from, to));
-      setFavoriteList(rename);
-      setTrashList(rename);
-      setTrashMarks((previous) => renameMarks(previous, (id) => renamePrefix(id, from, to)));
-      setHiddenList(rename);
-      setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: rename(album.mediaIds) })));
-      setManualPlaces((previous) => renamePlaceIds(previous, (id) => renamePrefix(id, from, to)));
+    (rename: (id: string) => string) => {
+      const renameAll = (list: string[]) => union([], list.map(rename));
+      setFavoriteList(renameAll);
+      setTrashList(renameAll);
+      setTrashMarks((previous) => renameMarks(previous, rename));
+      setHiddenList(renameAll);
+      setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: renameAll(album.mediaIds) })));
+      setManualPlaces((previous) => renamePlaceIds(previous, rename));
+      setFingerprints((previous) => renameFingerprints(previous, rename));
     },
-    [setAlbums, setFavoriteList, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
+    [setAlbums, setFavoriteList, setFingerprints, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
+  );
+
+  /** Enregistre des empreintes, et oublie celles des fichiers qui ne sont plus rangés nulle part. */
+  const saveFingerprints = useCallback(
+    (prints: ReadonlyMap<string, Fingerprint>, wanted: ReadonlySet<string>) =>
+      setFingerprints((previous) => {
+        const kept = keepFingerprints(previous, wanted);
+        return prints.size === 0 ? kept : { ...kept, ...Object.fromEntries(prints) };
+      }),
+    [setFingerprints],
+  );
+
+  /** Fichiers retrouvés ailleurs : favoris, albums et lieux les suivent. La corbeille ne suit jamais. */
+  const relink = useCallback(
+    (links: ReadonlyMap<string, string>, prints: ReadonlyMap<string, Fingerprint>) => {
+      const follow = (list: string[]) => (list.some((id) => links.has(id)) ? union([], list.map((id) => links.get(id) ?? id)) : list);
+      setFavoriteList(follow);
+      setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: follow(album.mediaIds) })));
+      setManualPlaces((previous) => relinkPlaces(previous, links));
+      setFingerprints((previous) => ({ ...Object.fromEntries(Object.entries(previous).filter(([id]) => !links.has(id))), ...Object.fromEntries(prints) }));
+    },
+    [setAlbums, setFavoriteList, setFingerprints, setManualPlaces],
   );
 
   /** Entrées de la corbeille d'avant les repères : le premier fichier trouvé à cet endroit fait foi. */
@@ -117,8 +147,9 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
       setHiddenList(purge);
       setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: purge(album.mediaIds) })));
       setManualPlaces((previous) => withPlaces(previous, [...ids].map((id) => [id, null])));
+      setFingerprints((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))));
     },
-    [setAlbums, setFavoriteList, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
+    [setAlbums, setFavoriteList, setFingerprints, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
   );
 
   // -------------------------------------------------------------------------
@@ -282,12 +313,23 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     [record, setManualPlaces],
   );
 
+  /** Copie retouchée : elle reprend le lieu ajouté à la main, que le fichier ne contient pas. */
+  const copyPlace = useCallback(
+    (from: string, to: string) => setManualPlaces((previous) => (previous[from] ? withPlaces(previous, [[to, previous[from]]]) : previous)),
+    [setManualPlaces],
+  );
+
   return {
     favorites,
     trash,
     hidden,
     albums,
     manualPlaces,
+    tracked,
+    discarded,
+    fingerprints,
+    saveFingerprints,
+    relink,
     renameIds,
     purgeIds,
     markTrashed,
@@ -303,5 +345,6 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     addToAlbum,
     removeFromAlbum,
     setManualPlace,
+    copyPlace,
   };
 }
