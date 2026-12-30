@@ -6,7 +6,7 @@ const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator
 /** Barre d'état en bas de la galerie : ce qui est affiché ou sélectionné, et l'accès aux commandes. */
 export function StatusBar({ children, onOpenPalette, onOpenShortcuts }: { children: ReactNode; onOpenPalette: () => void; onOpenShortcuts: () => void }) {
   return (
-    <footer className="sticky bottom-0 z-20 flex h-[33px] shrink-0 items-center gap-4 border-t border-line bg-paper/92 px-4 text-[13px] text-muted backdrop-blur-md sm:px-6">
+    <footer className="sticky bottom-0 z-20 flex h-[33px] select-none shrink-0 items-center gap-4 border-t border-line bg-paper/92 px-4 text-[13px] text-muted backdrop-blur-md sm:px-6">
       <p className="min-w-0 truncate tabular-nums" aria-live="polite">
         {children}
       </p>

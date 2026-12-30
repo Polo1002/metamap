@@ -23,8 +23,6 @@ export function scrollFrame(root: HTMLElement) {
     position: () => (scroller ? scroller.getBoundingClientRect().top : APP_HEADER_HEIGHT) - root.getBoundingClientRect().top,
     /** Hauteur visible du cadre. */
     height: () => (scroller ? scroller.clientHeight : window.innerHeight - APP_HEADER_HEIGHT),
-    /** Hauteur cachée en haut du cadre (en-tête de l'application). */
-    offset: scroller ? 0 : APP_HEADER_HEIGHT,
     /** Fait défiler pour amener la position `y` de la galerie en haut de la partie visible. */
     scrollTo: (y: number) => {
       const delta = y - ((scroller ? scroller.getBoundingClientRect().top : APP_HEADER_HEIGHT) - root.getBoundingClientRect().top);
