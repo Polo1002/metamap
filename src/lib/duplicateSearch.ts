@@ -30,7 +30,7 @@ export const forgetFacts = () => factsByState.clear();
 /** Fichiers d'informations de chaque dossier, listé une seule fois par recherche. */
 type Companions = Map<string, Promise<Map<string, string[]>>>;
 
-async function gatherFacts(items: readonly MediaItem[], companions: Companions): Promise<Map<string, CopyFacts>> {
+async function gatherFacts(items: readonly MediaItem[], companions: Companions, signal: AbortSignal): Promise<Map<string, CopyFacts>> {
   const facts = new Map<string, CopyFacts>();
   if (!isDesktopApp) return facts;
   const pending = items.filter((item) => {
@@ -42,6 +42,7 @@ async function gatherFacts(items: readonly MediaItem[], companions: Companions):
 
   const paths = pending.map((item) => item.file.path!);
   const details = await describeCopies(paths);
+  if (signal.aborted) return facts;
   const beside = await Promise.all(
     paths.map(async (path) => {
       const dir = dirname(path);
@@ -51,7 +52,7 @@ async function gatherFacts(items: readonly MediaItem[], companions: Companions):
     }),
   );
   const found = [...new Set(beside.flat())];
-  const prints = found.length > 0 ? await identifyFiles(found) : [];
+  const prints = found.length > 0 ? await identifyFiles(found, true) : [];
   // Illisible : son chemin sert d'empreinte, il ne sera donc jamais tenu pour une copie d'un autre.
   const printOf = new Map(found.map((path, index) => [path, prints[index] ?? path]));
   pending.forEach((item, index) => {
@@ -91,7 +92,7 @@ export async function searchDuplicates(items: readonly MediaItem[], { signal, on
     while (!signal.aborted && cursor < chunks.length) {
       const chunk = chunks[cursor++];
       const files = chunk.flat();
-      const prints = new Map<string, string | null>(await identifyItems(files, () => signal.aborted));
+      const prints = new Map<string, string | null>(await identifyItems(files, () => signal.aborted, true));
       let groups = groupByFingerprint(chunk, prints);
       if (!isDesktopApp) {
         const large = groups.filter((group) => group.items[0].size > READ_WHOLE);
@@ -102,7 +103,7 @@ export async function searchDuplicates(items: readonly MediaItem[], { signal, on
       }
       if (signal.aborted) return;
       if (groups.length > 0) {
-        const facts = await gatherFacts(groups.flatMap((group) => group.items), companions);
+        const facts = await gatherFacts(groups.flatMap((group) => group.items), companions, signal);
         if (signal.aborted) return;
         onFound(groups, facts);
       }

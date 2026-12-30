@@ -1,5 +1,6 @@
 import type { MediaItem } from '../types';
 import { isAlreadySorted, isNamedByUser } from './organize/plan';
+import { preferredRank } from './folderRules';
 import { basename, dirname, volumeOf } from './paths';
 
 /**
@@ -91,6 +92,9 @@ export function looksLikeCopy(name: string): boolean {
   return COPY_MARKER.test(name.replace(/\.[^.]+$/, ''));
 }
 
+/** Infinity − Infinity ne se compare pas. */
+const compareRanks = (a: number, b: number) => (a === b ? 0 : a < b ? -1 : 1);
+
 /** Ce que le dossier dit de la photo : « 20190420_Bruges » mieux que « Vacances », mieux que « DCIM ». */
 function folderRank(dir: string): number {
   if (isAlreadySorted(dir)) return 0;
@@ -98,17 +102,19 @@ function folderRank(dir: string): number {
 }
 
 /**
- * Copie à garder : celle qui a un fichier d'informations à côté d'elle (« .xmp », « .aae »…), puis celle
- * du dossier le plus parlant, celle dont le nom n'a pas l'air d'une copie, la moins enfouie dans les
- * dossiers, et enfin la première par ordre alphabétique.
+ * Copie à garder : celle d'un dossier prioritaire (`preferred`, le premier d'abord), puis celle qui a un
+ * fichier d'informations à côté d'elle (« .xmp », « .aae »…), celle du dossier le plus parlant, celle dont
+ * le nom n'a pas l'air d'une copie, la moins enfouie dans les dossiers, et enfin la première par ordre
+ * alphabétique.
  *
  * Favoris, albums et dates ne comptent pas : ils passent sur la copie gardée (voir duplicateMerge.ts). Et
  * la photo et la vidéo d'une Live Photo, choisies chacune de leur côté, restent ainsi dans le même dossier.
  */
-export function pickKeeper(group: DuplicateGroup, hasCompanions: (id: string) => boolean = () => false): MediaItem {
+export function pickKeeper(group: DuplicateGroup, hasCompanions: (id: string) => boolean = () => false, preferred: readonly string[] = []): MediaItem {
   const depth = (item: MediaItem) => item.id.split('/').length;
   return [...group.items].sort(
     (a, b) =>
+      compareRanks(preferredRank(a.id, preferred), preferredRank(b.id, preferred)) ||
       Number(hasCompanions(b.id)) - Number(hasCompanions(a.id)) ||
       folderRank(dirname(a.id)) - folderRank(dirname(b.id)) ||
       Number(looksLikeCopy(a.name)) - Number(looksLikeCopy(b.name)) ||

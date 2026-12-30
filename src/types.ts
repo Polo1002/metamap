@@ -1,3 +1,4 @@
+import type { BlurLevel } from './lib/cleanup';
 import type { MediaFile } from './lib/mediaFile';
 
 export type MediaKind = 'image' | 'video';
@@ -53,6 +54,8 @@ export interface Album {
 
 export type CoreViewId =
   | 'all'
+  /** Collections automatiques (application Mac). */
+  | 'explore'
   | 'folders'
   | 'recent'
   | 'favorites'
@@ -60,11 +63,16 @@ export type CoreViewId =
   | 'places'
   | 'photos'
   | 'videos'
-  | 'duplicates'
+  /** Ménage : doublons, photos floues, fichiers illisibles… */
+  | 'cleanup'
   | 'trash';
 
 export type AlbumViewId = `album:${string}`;
-export type ViewId = CoreViewId | 'settings' | AlbumViewId;
+/** Une collection automatique (lib/collections.ts). */
+export type CollectionViewId = `collection:${string}`;
+/** Une sorte de fichiers à trier dans l'onglet Ménage (lib/cleanup.ts). */
+export type CleanupViewId = `cleanup:${string}`;
+export type ViewId = CoreViewId | 'settings' | AlbumViewId | CollectionViewId | CleanupViewId;
 
 export type NavSection = 'main' | 'collections' | 'bottom';
 
@@ -98,6 +106,18 @@ export interface BadgeSettings {
   always: boolean;
 }
 
+/** Rythme de l'analyse : combien de photos à la fois, et avec quelle priorité. */
+export type AnalysisPace = 'discreet' | 'normal' | 'fast';
+
+export interface AnalysisOptions {
+  /** Lire le texte des photos : l'étape la plus longue. */
+  text: boolean;
+  videos: boolean;
+  /** Continuer quand le Mac n'est pas branché. */
+  onBattery: boolean;
+  pace: AnalysisPace;
+}
+
 export interface Settings {
   theme: ThemeMode;
   mapStyle: MapStyle;
@@ -108,6 +128,11 @@ export interface Settings {
   nav: NavItemConfig[];
   /** Taille des vignettes : indice dans TILE_SIZES (lib/settings). */
   tileSize: number;
+  /** Analyser les photos en arrière-plan (application Mac) ; faux : en pause. */
+  analysis: boolean;
+  analysisOptions: AnalysisOptions;
+  /** À partir de quel flou une photo est proposée dans l'onglet Ménage. */
+  blur: BlurLevel;
 }
 
 export interface FolderInfo {
@@ -116,7 +141,10 @@ export interface FolderInfo {
 }
 
 export interface ImportStatus {
+  /** Premier dossier en cours de lecture. */
   folder: string;
+  /** Dossiers lus en même temps, sur des disques différents. */
+  folders: number;
   current: number;
   /** 0 tant que la liste des fichiers du dossier n'est pas connue. */
   total: number;

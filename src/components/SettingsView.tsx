@@ -13,6 +13,7 @@ import { Badge } from './Gallery';
 import { Button } from './ui/Button';
 import { Segmented } from './ui/Segmented';
 import { Switch } from './ui/Switch';
+import { AnalysisSettings, type AnalysisSettingsProps } from './settings/AnalysisSettings';
 import { BackupSettings } from './settings/BackupSettings';
 import { NavOrder } from './settings/NavOrder';
 import { Section, SettingRow } from './settings/parts';
@@ -24,6 +25,7 @@ interface SettingsViewProps {
   onUnhideAll: () => void;
   libraryCount: number;
   onClearLibrary: () => void;
+  analysis: Pick<AnalysisSettingsProps, 'libraryItems' | 'unanalysed' | 'onAnalysedChange' | 'onDetails'>;
 }
 
 const THEMES: Array<{ value: ThemeMode; label: string; icon: ReactNode }> = [
@@ -140,7 +142,7 @@ function PreparationRow() {
   return <SettingRow label="Préparation à l’avance" hint={hint} control={null} />;
 }
 
-export default function SettingsView({ settings, onChange, hiddenCount, onUnhideAll, libraryCount, onClearLibrary }: SettingsViewProps) {
+export default function SettingsView({ settings, onChange, hiddenCount, onUnhideAll, libraryCount, onClearLibrary, analysis }: SettingsViewProps) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setBadge = (key: keyof Settings['badges'], value: boolean) => set({ badges: { ...settings.badges, [key]: value } });
 
@@ -224,6 +226,15 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
           </Button>
         </div>
       </Section>
+
+      {isDesktopApp && (
+        <Section
+          title="Analyse des photos"
+          description="Ce que montrent vos photos et le texte qu’on y lit, pour les retrouver dans la recherche et la page Explorer. Tout se passe sur ce Mac : rien n’est envoyé, et vos fichiers sont seulement lus."
+        >
+          <AnalysisSettings enabled={settings.analysis} onChange={(enabled) => set({ analysis: enabled })} options={settings.analysisOptions} onOptionsChange={(analysisOptions) => set({ analysisOptions })} {...analysis} />
+        </Section>
+      )}
 
       <Section
         title="Données"

@@ -268,7 +268,8 @@ test('parcours de la version web', async (t) => {
   });
 
   await t.test('trouve la copie exacte et la met à la corbeille', async () => {
-    await navButton('Doublons').click();
+    await navButton('Ménage').click();
+    await page.locator('main button', { hasText: 'Doublons' }).click();
     await page.getByText('1 copie en trop', { exact: false }).waitFor({ timeout: 30_000 });
     // La copie au nom « (1) » est proposée à la corbeille, l'original est gardé.
     const section = page.getByRole('region', { name: 'Doublons de IMG_0001.jpg' });

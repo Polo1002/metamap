@@ -63,6 +63,14 @@ impl AllowedRoots {
         Self(RwLock::new(roots.clone()))
     }
 
+    /// Dossiers ouverts à cet instant.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// Chemin réel du fichier s'il se trouve dans un dossier ouvert.
     pub fn check(&self, path: &str) -> Result<PathBuf, String> {
         let canonical = fs::canonicalize(path).map_err(|error| format!("{path} : {error}"))?;
@@ -703,12 +711,15 @@ pub async fn save_next_to(
 // ---------------------------------------------------------------------------
 
 /// Empreinte SHA-256 du contenu d'un fichier, en hexadécimal.
-pub(crate) fn hash_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn hash_file_while(path: &Path, wanted: &dyn Fn() -> bool) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
     crate::copy::details::skip_cache(&file);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
     loop {
+        if !wanted() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -756,21 +767,29 @@ fn identify_file(path: &Path) -> io::Result<String> {
 }
 
 /// Empreintes des fichiers, dans l'ordre demandé ; `None` pour un fichier illisible ou situé hors
-/// des dossiers ouverts.
+/// des dossiers ouverts. `stoppable` : recherche de doublons, que `stop_duplicates` interrompt.
 #[tauri::command]
 pub async fn identify_files(
     roots: State<'_, AllowedRoots>,
     paths: Vec<String>,
+    stoppable: Option<bool>,
 ) -> Result<Vec<Option<String>>, String> {
     let checked: Vec<Option<PathBuf>> = paths.iter().map(|path| roots.check(path).ok()).collect();
+    let turn = crate::duplicates::Turn::now();
+    let wanted = move || stoppable != Some(true) || turn.is_current();
     tauri::async_runtime::spawn_blocking(move || {
         checked
             .into_iter()
-            .map(|path| path.and_then(|path| identify_file(&path).ok()))
+            .map(|path| {
+                if !wanted() {
+                    return Err("recherche arrêtée".to_string());
+                }
+                Ok(path.and_then(|path| identify_file(&path).ok()))
+            })
             .collect()
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?
 }
 
 /// Dossiers passés au lancement (`open -a MetaMap --args ~/Photos`).
@@ -1052,7 +1071,7 @@ mod tests {
         let path = dir.join("abc.txt");
         fs::write(&path, b"abc").unwrap();
         assert_eq!(
-            hash_file(&path).unwrap(),
+            hash_file_while(&path, &|| true).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         fs::remove_dir_all(&dir).unwrap();

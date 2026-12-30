@@ -26,12 +26,14 @@ const context = (extra: Partial<CommandContext> = {}): CommandContext => ({
   resizeTiles: vi.fn(),
   setTheme: vi.fn(),
   showShortcuts: vi.fn(),
+  showActivity: vi.fn(),
   ...extra,
 });
 
 describe('buildPaletteCommands', () => {
   it('ne propose que ce qui est possible sans bibliothèque', () => {
     const ids = buildPaletteCommands(context()).map((command) => command.id);
+    expect(ids).toContain('go:cleanup');
     expect(ids).toContain('go:duplicates');
     expect(ids).toContain('add-folder');
     expect(ids).not.toContain('search');

@@ -81,9 +81,9 @@ describe('planOrganize', () => {
     const result = plan({ ...series('DCIM/100APPLE', 'IMG_', 6, { day: '2026-07-14T10:00:00', ...LYON }), 'DCIM/100APPLE/IMG_9.JPG': { day: '2026-07-20T10:00:00', ...PARIS } });
     expect(result.folders.map((folder) => [folder.rel, folder.files])).toEqual([
       ['2026/2026-07', 1],
-      ['2026/2026-07-14 Lyon', 6],
+      ['2026/2026-07/2026-07-14 Lyon', 6],
     ]);
-    expect(targets(result)).toContain('DCIM/100APPLE/IMG_1.JPG > 2026/2026-07-14 Lyon/IMG_1.JPG');
+    expect(targets(result)).toContain('DCIM/100APPLE/IMG_1.JPG > 2026/2026-07/2026-07-14 Lyon/IMG_1.JPG');
     expect(result.folders[1].groups[0][0]).toMatchObject({ size: 10, modified: 20 });
   });
 
@@ -99,9 +99,9 @@ describe('planOrganize', () => {
       plan(Object.assign({}, ...counts.map(([count, place], index) => series('DCIM', `P${index}_`, count, { day: `2026-07-15T${10 + index}:00:00`, ...place }))), { cities }).folders.map((folder) => `${folder.rel} (${folder.files})`);
     const LONDON = { lat: 51.507, lon: -0.128 };
     const BRUSSELS = { lat: 50.846, lon: 4.352 };
-    expect(day([[8, PARIS], [12, LONDON]])).toEqual(['2026/2026-07-15 Londres et Paris (20)']);
-    expect(day([[20, PARIS], [4, LONDON]])).toEqual(['2026/2026-07-15 Paris (24)']);
-    expect(day([[10, PARIS], [9, LONDON], [6, BRUSSELS]])).toEqual(['2026/2026-07-15 Paris et Londres (25)']);
+    expect(day([[8, PARIS], [12, LONDON]])).toEqual(['2026/2026-07/2026-07-15 Londres et Paris (20)']);
+    expect(day([[20, PARIS], [4, LONDON]])).toEqual(['2026/2026-07/2026-07-15 Paris (24)']);
+    expect(day([[10, PARIS], [9, LONDON], [6, BRUSSELS]])).toEqual(['2026/2026-07/2026-07-15 Paris et Londres (25)']);
   });
 
   it('range une vidéo au jour du lieu où elle a été filmée', () => {
@@ -118,7 +118,7 @@ describe('planOrganize', () => {
       },
       { cities },
     );
-    expect(result.folders.map((folder) => `${folder.rel} (${folder.files})`)).toEqual(['2026/2026-04-25 Miami (9)']);
+    expect(result.folders.map((folder) => `${folder.rel} (${folder.files})`)).toEqual(['2026/2026-04/2026-04-25 Miami (9)']);
   });
 
   it('déplace ensemble les fichiers liés, avec la date de la photo', () => {
@@ -201,8 +201,33 @@ describe('planOrganize', () => {
     expect(targets(plan({ ...sorted, 'DCIM/NEW_1.JPG': { day: '2026-07-14T20:00:00' } }, { mode: 'month' }))).toEqual(['DCIM/NEW_1.JPG > 2026/2026-07/NEW_1.JPG']);
   });
 
+  it('retrouve un jour rangé dans son mois, et en garde le dossier', () => {
+    const sorted = series('2026/2026-07/2026-07-14 Fête chez Léa', 'IMG_', 8, { day: '2026-07-14T10:00:00', ...LYON });
+    const result = plan({ ...sorted, 'DCIM/NEW_1.JPG': { day: '2026-07-14T20:00:00', ...PARIS } });
+    expect(targets(result)).toEqual(['DCIM/NEW_1.JPG > 2026/2026-07/2026-07-14 Fête chez Léa/NEW_1.JPG']);
+    expect(result.folders[0]).toMatchObject({ existing: true, year: '2026', month: '2026-07', title: 'Fête chez Léa' });
+    expect(result.inPlace).toBe(8);
+    expect(result.kept).toEqual([]);
+  });
+
+  it('passe d’un rangement par mois à un rangement par jour', () => {
+    const day = '2026-07-14T10:00:00';
+    const files = { ...series('2026/2026-07', 'IMG_', 6, { day, ...LYON }), '2026/2026-07/IMG_9.JPG': { day: '2026-07-20T10:00:00' } };
+    const result = plan(files);
+    expect(result.folders.map((folder) => `${folder.rel} (${folder.files})`)).toEqual(['2026/2026-07/2026-07-14 Lyon (6)']);
+    expect(result.inPlace).toBe(1);
+    expect(plan(files, { mode: 'month' }).files).toBe(0);
+  });
+
+  it('garde un nom simple au dossier du mois qui contient des jours', () => {
+    const files = { 'DCIM/IMG_1.JPG': { day: '2026-07-20T10:00:00' } };
+    const titles = new Map([['2026-07', 'Vacances']]);
+    expect(plan(files, { titles }).folders[0].rel).toBe('2026/2026-07');
+    expect(plan(files, { titles, mode: 'month' }).folders[0].rel).toBe('2026/2026-07 Vacances');
+  });
+
   it('prend le nom choisi par l’utilisateur', () => {
     const result = plan(series('DCIM', 'IMG_', 6, { day: '2026-07-14T10:00:00', ...LYON }), { titles: new Map([['2026-07-14', 'Feu d’artifice : Lyon']]) });
-    expect(result.folders[0].rel).toBe('2026/2026-07-14 Feu d’artifice Lyon');
+    expect(result.folders[0].rel).toBe('2026/2026-07/2026-07-14 Feu d’artifice Lyon');
   });
 });

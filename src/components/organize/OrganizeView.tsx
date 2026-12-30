@@ -4,11 +4,11 @@ import type { LinkedFolder } from '../../hooks/useLibrary';
 import type { Organizer } from '../../hooks/library/useOrganizer';
 import { useInView } from '../../hooks/useInView';
 import { useThumbnailUrl } from '../../hooks/useThumbnailUrl';
-import { formatCount } from '../../lib/format';
+import { formatCount, formatMonth } from '../../lib/format';
 import { isAlreadySorted, isNamedByUser, MIN_DAY_SHOTS, planOrganize, sourcesOf, type OrganizeMode, type OrganizePlan, type PlannedFolder, type StayReason } from '../../lib/organize/plan';
 import { pathOfDir } from '../../lib/linkedFolders';
 import { checkFolders, reservedFolders, type Block, type FolderCheck, type FolderListing } from '../../lib/organize/reserved';
-import { basename, isUnder } from '../../lib/paths';
+import { basename, dirname, isUnder } from '../../lib/paths';
 import { useCityIndex } from '../../lib/places';
 import { listFolderNames } from '../../platform/desktop';
 import type { MediaItem } from '../../types';
@@ -37,8 +37,8 @@ interface OrganizeViewProps {
 }
 
 const MODES = [
-  { value: 'day', label: 'Par jour et lieu' },
-  { value: 'month', label: 'Par mois' },
+  { value: 'day', label: 'Par mois et par jour' },
+  { value: 'month', label: 'Par mois seulement' },
 ] as const satisfies ReadonlyArray<{ value: OrganizeMode; label: string }>;
 
 /** Au-delà, la liste des dossiers mélangés n'aide plus. */
@@ -112,7 +112,7 @@ function TitleInput({ folder, onChange }: { folder: PlannedFolder; onChange: (ti
   );
 }
 
-function PlannedRow({ folder, items, onRename }: { folder: PlannedFolder; items: ReadonlyMap<string, MediaItem>; onRename: (title: string) => void }) {
+function PlannedRow({ folder, quietDays, items, onRename }: { folder: PlannedFolder; /** Dossier d'un mois, pour ses jours de peu de photos. */ quietDays: boolean; items: ReadonlyMap<string, MediaItem>; onRename: (title: string) => void }) {
   const ref = useRef<HTMLLIElement>(null);
   const visible = useInView(ref);
   const sources = useMemo(() => sourcesOf(folder), [folder]);
@@ -129,13 +129,19 @@ function PlannedRow({ folder, items, onRename }: { folder: PlannedFolder; items:
       <div className="flex w-[8.5rem] shrink-0 gap-1">{visible && previews.map((item) => <Preview key={item.id} item={item} />)}</div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center">
-          <span className="shrink-0 font-medium tabular-nums">{folder.key}</span>
-          {folder.existing ? <span className="min-w-0 truncate px-2 font-medium">{folder.title}</span> : <TitleInput folder={folder} onChange={onRename} />}
+          {quietDays ? (
+            <span className="min-w-0 truncate py-1 font-medium">Autres jours, directement dans {folder.key}</span>
+          ) : (
+            <>
+              <span className="shrink-0 font-medium tabular-nums">{folder.key}</span>
+              {folder.existing ? <span className="min-w-0 truncate px-2 font-medium">{folder.title}</span> : <TitleInput folder={folder} onChange={onRename} />}
+            </>
+          )}
         </div>
         <p className="truncate text-sm text-faint" title={sources.join('\n')}>
           depuis {from.join(', ')}
           {sources.length > from.length && ` et ${formatCount(sources.length - from.length, 'autre dossier', 'autres dossiers')}`}
-          {folder.existing && ', vers votre dossier de ce jour'}
+          {folder.existing && `, vers votre dossier de ce jour, dans ${dirname(folder.rel)}`}
         </p>
       </div>
       <span className="shrink-0 text-sm text-muted tabular-nums">{formatCount(folder.files, 'fichier')}</span>
@@ -316,20 +322,44 @@ export default function OrganizeView({ dir, items, folders, excluded, organizer,
           <Segmented label="Façon de ranger" value={mode} options={MODES} onChange={setMode} />
           <p className="min-w-0 flex-1 basis-72 text-sm leading-relaxed text-muted">
             {mode === 'day'
-              ? `Un jour a son dossier à partir de ${MIN_DAY_SHOTS} photos ; les autres vont dans celui du mois.`
-              : 'Un dossier par mois, rangé dans son année.'}
+              ? `Un dossier par mois, et dedans un dossier pour chaque jour d’au moins ${MIN_DAY_SHOTS} photos, avec son lieu. Les autres jours restent dans celui du mois.`
+              : 'Un dossier par mois, rangé dans son année, sans séparer les jours.'}
           </p>
         </div>
 
         {years.map((year) => {
           const list = plan.folders.filter((folder) => folder.year === year).reverse();
+          const rows = (shown: PlannedFolder[]) => (
+            <ul className="divide-y divide-line">
+              {shown.map((folder) => (
+                <PlannedRow
+                  key={folder.key}
+                  folder={folder}
+                  quietDays={mode === 'day' && folder.key === folder.month}
+                  items={known}
+                  onRename={(title) => setTitles((current) => new Map([...current, [folder.key, title]]))}
+                />
+              ))}
+            </ul>
+          );
           return (
             <Panel key={year} title={year}>
-              <ul className="divide-y divide-line">
-                {list.map((folder) => (
-                  <PlannedRow key={folder.key} folder={folder} items={known} onRename={(title) => setTitles((current) => new Map([...current, [folder.key, title]]))} />
-                ))}
-              </ul>
+              {mode === 'month'
+                ? rows(list)
+                : [...new Set(list.map((folder) => folder.month))].map((month) => {
+                    const inMonth = list.filter((folder) => folder.month === month);
+                    return (
+                      <section key={month} aria-label={month} className="border-line [&+section]:border-t">
+                        <h4 className="flex items-center gap-2 border-b border-line bg-surface-2 px-5 py-2 text-sm font-semibold tabular-nums">
+                          <Folder className="size-4 text-muted" aria-hidden />
+                          {month}
+                          <span className="font-normal text-muted">{formatMonth(new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1))}</span>
+                          <span className="ml-auto font-normal text-muted">{formatCount(inMonth.reduce((sum, folder) => sum + folder.files, 0), 'fichier')}</span>
+                        </h4>
+                        {rows(inMonth)}
+                      </section>
+                    );
+                  })}
             </Panel>
           );
         })}

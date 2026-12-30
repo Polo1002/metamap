@@ -5,6 +5,7 @@ import { formatBytes, formatDuration } from './format';
 import { buildFolderTree, filterByView, groupItems, keepUnreadable, planFolderImport, planImport, qualityOf, searchItems, sortItems } from './library';
 import { fromBrowserFile, type MediaFile } from './mediaFile';
 import { isExcluded, isUnder, volumeOf } from './paths';
+import { parseQuery } from './searchQuery';
 import { DEFAULT_NAV, normalizeNav } from './settings';
 
 const LAST_MODIFIED = 1_700_000_000_000;
@@ -161,11 +162,29 @@ describe('vues, recherche et tri', () => {
   });
 
   it('cherche sans tenir compte des accents ni de la casse, sur plusieurs mots', () => {
-    expect(searchItems(items, 'fevrier').map((entry) => entry.name)).toEqual(['IMG_1.jpg', 'Capture d’écran 1.png']);
-    expect(searchItems(items, 'iphone 2024')).toHaveLength(1);
-    expect(searchItems(items, 'decembre video')).toHaveLength(1);
-    expect(searchItems(items, 'introuvable')).toHaveLength(0);
-    expect(searchItems(items, '   ')).toHaveLength(3);
+    expect(searchItems(items, parseQuery('fevrier', null)).map((entry) => entry.name)).toEqual(['IMG_1.jpg', 'Capture d’écran 1.png']);
+    expect(searchItems(items, parseQuery('iphone 2024', null))).toHaveLength(1);
+    expect(searchItems(items, parseQuery('decembre video', null))).toHaveLength(1);
+    expect(searchItems(items, parseQuery('introuvable', null))).toHaveLength(0);
+    expect(searchItems(items, parseQuery('   ', null))).toHaveLength(3);
+  });
+
+  it('cherche aussi dans ce que l’analyse a vu', () => {
+    const seen = item('Images/a.jpg');
+    seen.file = { ...seen.file, path: '/Images/a.jpg' };
+    const other = item('Images/plage.jpg');
+    const both = [seen, other];
+    const needs = parseQuery('plage images', null);
+    expect(searchItems(both, needs)).toEqual([other]);
+    expect(searchItems(both, needs, new Map([['plage', new Set(['/Images/a.jpg'])]]))).toEqual([seen, other]);
+    expect(searchItems(both, parseQuery('plage neige', null), new Map([['plage', new Set(['/Images/a.jpg'])]]))).toEqual([]);
+  });
+
+  it('demande le mot entier pour un contenu connu', () => {
+    const files = [item('Images/Numérique/a.jpg'), item('Images/Bord de mer/b.jpg'), item('Images/mers_du_sud.jpg')];
+    const [need] = parseQuery('mer', null);
+    expect(searchItems(files, [need])).toHaveLength(3);
+    expect(searchItems(files, [{ ...need, whole: true }])).toEqual(files.slice(1));
   });
 
   it('trie et regroupe par mois en sections consécutives', () => {
@@ -211,9 +230,20 @@ describe('réglages', () => {
     ]);
     expect(nav[0]).toEqual({ id: 'trash', section: 'bottom', visible: false });
     expect(nav[1]).toEqual({ id: 'all', section: 'main', visible: true });
-    // Les vues apparues depuis (Doublons…) sont ajoutées, visibles.
+    // Les vues apparues depuis (Ménage…) sont ajoutées, visibles.
     expect(nav).toHaveLength(DEFAULT_NAV.length);
-    expect(nav.find((item) => item.id === 'duplicates')).toEqual({ id: 'duplicates', section: 'bottom', visible: true });
+    expect(nav.find((item) => item.id === 'cleanup')).toEqual({ id: 'cleanup', section: 'bottom', visible: true });
+    // … juste après l'onglet qui les précède d'habitude.
+    expect(nav[2].id).toBe('places');
+  });
+
+  it('remplace l’onglet Doublons par Ménage, à la même place', () => {
+    const nav = normalizeNav([
+      { id: 'all', section: 'main', visible: true },
+      { id: 'duplicates', section: 'main', visible: false },
+    ]);
+    expect(nav.find((item) => item.id === 'cleanup')).toEqual({ id: 'cleanup', section: 'main', visible: false });
+    expect(nav).toHaveLength(DEFAULT_NAV.length);
   });
 });
 

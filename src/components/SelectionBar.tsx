@@ -1,4 +1,4 @@
-import { Copy, Download, EyeOff, FileSpreadsheet, FolderMinus, FolderPlus, Plus, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
+import { BookmarkCheck, Copy, Download, EyeOff, FileSpreadsheet, FolderMinus, FolderPlus, Plus, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
 import type { Album } from '../types';
 import { formatCount } from '../lib/format';
 import { isDesktopApp } from '../platform/desktop';
@@ -21,6 +21,8 @@ interface SelectionBarProps {
   onDownload: () => void;
   onExport: () => void;
   onTrash: () => void;
+  /** Onglet Ménage : ne plus proposer ces éléments. */
+  onKeep?: () => void;
   onRestore: () => void;
   onDeletePermanently: () => void;
 }
@@ -119,6 +121,11 @@ export default function SelectionBar(props: SelectionBarProps) {
               <FileSpreadsheet />
             </IconButton>
 
+            {props.onKeep && (
+              <Button size="sm" className="ml-1" icon={<BookmarkCheck className="size-4" />} disabled={none} title="Garder : ne plus les proposer dans Ménage" onClick={props.onKeep}>
+                Garder
+              </Button>
+            )}
             <Button size="sm" variant="danger-soft" className="ml-1" icon={<Trash2 className="size-4" />} disabled={none} onClick={props.onTrash}>
               <span className="max-sm:hidden">Corbeille</span>
             </Button>

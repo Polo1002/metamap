@@ -1,5 +1,5 @@
 import { Calendar, Camera, ExternalLink, File as FileIcon, FileSearch, Loader2, MapPin, MapPinOff, MapPinPlus, X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { MapStyle, MediaItem } from '../../types';
 import { formatBytes, formatCoordinates, formatDuration, formatLongDate, formatNumber, formatWeekdayTime } from '../../lib/format';
 import { getCachedPlaceName, reversePlaceName } from '../../lib/geocode';
@@ -8,18 +8,12 @@ import { FEW_METADATA_THRESHOLD, hasLocation, megapixels } from '../../lib/libra
 import { TILE_LAYERS, openStreetMapUrl } from '../../lib/mapTiles';
 import { readAllMetadata, type MetadataGroup } from '../../lib/metadata';
 import { cameraLabel, lensLabel } from '../../lib/metadataParsers';
+import { isDesktopApp } from '../../platform/desktop';
 import { Button, IconButton } from '../ui/Button';
+import { PhotoContent } from './PhotoContent';
+import { Row } from './Row';
 
 const LocationMap = lazy(() => import('./LocationMap'));
-
-function Row({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex gap-3.5">
-      <div className="mt-0.5 shrink-0 text-faint [&_svg]:size-[18px]">{icon}</div>
-      <div className="min-w-0 flex-1">{children}</div>
-    </div>
-  );
-}
 
 function usePlaceName(item: MediaItem, enabled: boolean, language: string) {
   const lat = item.lat;
@@ -105,9 +99,11 @@ interface InfoPanelProps {
   onClose: () => void;
   /** Choisir ou corriger le lieu (absent dans la corbeille). */
   onEditPlace?: (item: MediaItem) => void;
+  /** Chercher les photos qui montrent la même chose. */
+  onSearch: (query: string) => void;
 }
 
-export default function InfoPanel({ item, mapStyle, placeNames, onClose, onEditPlace }: InfoPanelProps) {
+export default function InfoPanel({ item, mapStyle, placeNames, onClose, onEditPlace, onSearch }: InfoPanelProps) {
   const located = hasLocation(item);
   const place = usePlaceName(item, located && placeNames, TILE_LAYERS[mapStyle].language);
   // Ville trouvée sur place, sans connexion : affichée tout de suite, ou à la place du nom en ligne s'il est désactivé.
@@ -162,6 +158,8 @@ export default function InfoPanel({ item, mapStyle, placeNames, onClose, onEditP
             </p>
             <p className="mt-1 text-[13px] break-all text-faint">{item.dir || item.root}</p>
           </Row>
+
+          {isDesktopApp && <PhotoContent item={item} onSearch={onSearch} />}
 
           <Row icon={located ? <MapPin className="text-pin" /> : <MapPinOff />}>
             {located ? (

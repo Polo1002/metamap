@@ -1,9 +1,12 @@
-import type { CoreViewId, MapStyle, NavItemConfig, NavSection, PlaceLayout, Settings, SortOption, ThemeMode } from '../types';
+import type { AnalysisOptions, AnalysisPace, CoreViewId, MapStyle, NavItemConfig, NavSection, PlaceLayout, Settings, SortOption, ThemeMode } from '../types';
+import { isDesktopApp } from '../platform/desktop';
+import { BLUR_LIMITS, type BlurLevel } from './cleanup';
 import { NAV_SECTIONS } from './navOrder';
 import { readStored } from './storage';
 
 export const NAV_LABELS: Record<CoreViewId, string> = {
   all: 'Photos et vidéos',
+  explore: 'Explorer',
   folders: 'Dossiers',
   recent: '30 derniers jours',
   favorites: 'Favoris',
@@ -11,15 +14,16 @@ export const NAV_LABELS: Record<CoreViewId, string> = {
   places: 'Lieux',
   photos: 'Photos',
   videos: 'Vidéos',
-  duplicates: 'Doublons',
+  cleanup: 'Ménage',
   trash: 'Corbeille',
 };
 
 /** Onglets toujours visibles, qu'on ne peut pas masquer. */
 export const LOCKED_VIEWS: ReadonlySet<CoreViewId> = new Set(['all']);
 
-export const DEFAULT_NAV: NavItemConfig[] = [
+const ALL_NAV: NavItemConfig[] = [
   { id: 'all', section: 'main', visible: true },
+  { id: 'explore', section: 'main', visible: true },
   { id: 'places', section: 'main', visible: true },
   { id: 'folders', section: 'main', visible: true },
   { id: 'favorites', section: 'collections', visible: true },
@@ -27,9 +31,12 @@ export const DEFAULT_NAV: NavItemConfig[] = [
   { id: 'photos', section: 'collections', visible: true },
   { id: 'videos', section: 'collections', visible: true },
   { id: 'screenshots', section: 'collections', visible: true },
-  { id: 'duplicates', section: 'bottom', visible: true },
+  { id: 'cleanup', section: 'bottom', visible: true },
   { id: 'trash', section: 'bottom', visible: true },
 ];
+
+/** La version web n'analyse pas les photos : elle n'a pas l'onglet Explorer. */
+export const DEFAULT_NAV = ALL_NAV.filter((item) => isDesktopApp || item.id !== 'explore');
 
 export const NAV_SECTION_LABELS: Record<NavSection, string> = {
   main: 'Bibliothèque',
@@ -53,6 +60,8 @@ export const SORT_LABELS: Record<SortOption, string> = {
 export const TILE_SIZES = [104, 144, 190, 244, 316] as const;
 const DEFAULT_TILE_SIZE = 2;
 
+const DEFAULT_ANALYSIS: AnalysisOptions = { text: true, videos: true, onBattery: false, pace: 'normal' };
+
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'auto',
   mapStyle: 'fr',
@@ -62,6 +71,9 @@ export const DEFAULT_SETTINGS: Settings = {
   sort: 'date-desc',
   nav: DEFAULT_NAV,
   tileSize: DEFAULT_TILE_SIZE,
+  analysis: true,
+  analysisOptions: DEFAULT_ANALYSIS,
+  blur: 'medium',
 };
 
 /** Indice de taille borné à TILE_SIZES. */
@@ -70,7 +82,8 @@ export const clampTileSize = (index: number) => Math.min(Math.max(Math.round(ind
 const THEMES: ThemeMode[] = ['auto', 'light', 'dark'];
 const MAP_STYLES: MapStyle[] = ['fr', 'osm'];
 const PLACE_LAYOUTS: PlaceLayout[] = ['side', 'full'];
-const VIEW_IDS = new Set<string>(Object.keys(NAV_LABELS));
+const PACES: AnalysisPace[] = ['discreet', 'normal', 'fast'];
+const VIEW_IDS = new Set<string>(DEFAULT_NAV.map((item) => item.id));
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -89,8 +102,10 @@ export function normalizeNav(value: unknown): NavItemConfig[] {
   const seen = new Set<string>();
   const result: NavItemConfig[] = [];
   for (const entry of value) {
-    if (!isObject(entry) || typeof entry.id !== 'string' || !VIEW_IDS.has(entry.id) || seen.has(entry.id)) continue;
-    const id = entry.id as CoreViewId;
+    if (!isObject(entry) || typeof entry.id !== 'string') continue;
+    // L'onglet Doublons fait maintenant partie de Ménage, à la même place.
+    const id = (entry.id === 'duplicates' ? 'cleanup' : entry.id) as CoreViewId;
+    if (!VIEW_IDS.has(id) || seen.has(id)) continue;
     const fallback = DEFAULT_NAV.find((item) => item.id === id)!;
     seen.add(id);
     result.push({
@@ -99,13 +114,19 @@ export function normalizeNav(value: unknown): NavItemConfig[] {
       visible: LOCKED_VIEWS.has(id) ? true : bool(entry.visible, true),
     });
   }
-  for (const item of DEFAULT_NAV) if (!seen.has(item.id)) result.push(item);
+  // Juste après l'onglet qui le précède d'habitude.
+  DEFAULT_NAV.forEach((item, index) => {
+    if (seen.has(item.id)) return;
+    const before = result.findIndex((entry) => entry.id === DEFAULT_NAV[index - 1]?.id);
+    result.splice(before === -1 ? result.length : before + 1, 0, item);
+  });
   return result;
 }
 
 export function normalizeSettings(value: unknown): Settings {
   if (!isObject(value)) return DEFAULT_SETTINGS;
   const badges = isObject(value.badges) ? value.badges : {};
+  const analysis = isObject(value.analysisOptions) ? value.analysisOptions : {};
   return {
     theme: pick(value.theme, THEMES, DEFAULT_SETTINGS.theme),
     mapStyle: pick(value.mapStyle, MAP_STYLES, DEFAULT_SETTINGS.mapStyle),
@@ -120,6 +141,14 @@ export function normalizeSettings(value: unknown): Settings {
     sort: pick(value.sort, Object.keys(SORT_LABELS) as SortOption[], DEFAULT_SETTINGS.sort),
     nav: normalizeNav(value.nav),
     tileSize: typeof value.tileSize === 'number' && Number.isFinite(value.tileSize) ? clampTileSize(value.tileSize) : DEFAULT_TILE_SIZE,
+    analysis: bool(value.analysis, DEFAULT_SETTINGS.analysis),
+    analysisOptions: {
+      text: bool(analysis.text, DEFAULT_ANALYSIS.text),
+      videos: bool(analysis.videos, DEFAULT_ANALYSIS.videos),
+      onBattery: bool(analysis.onBattery, DEFAULT_ANALYSIS.onBattery),
+      pace: pick(analysis.pace, PACES, DEFAULT_ANALYSIS.pace),
+    },
+    blur: pick(value.blur, Object.keys(BLUR_LIMITS) as BlurLevel[], DEFAULT_SETTINGS.blur),
   };
 }
 

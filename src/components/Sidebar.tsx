@@ -1,14 +1,16 @@
-import { Clock, CopyCheck, Film, Folder, FolderOpen, Image, Images, Map as MapIcon, Monitor, Plus, Settings as SettingsIcon, Star, Trash2, type LucideIcon } from 'lucide-react';
+import { BrushCleaning, Clock, Compass, Film, Folder, FolderOpen, Image, Images, Map as MapIcon, Monitor, Plus, Settings as SettingsIcon, Star, Trash2, type LucideIcon } from 'lucide-react';
 import { useEffect } from 'react';
 import type { Album, CoreViewId, NavItemConfig, NavSection, ViewId } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
 import { NAV_LABELS, NAV_SECTION_LABELS } from '../lib/settings';
 import { cn } from '../lib/utils';
+import { ActivityButton } from './activity/ActivityPanel';
 import { Logo } from './Brand';
 import { IconButton } from './ui/Button';
 
 export const NAV_ICONS: Record<CoreViewId, LucideIcon> = {
   all: Images,
+  explore: Compass,
   folders: Folder,
   recent: Clock,
   favorites: Star,
@@ -16,7 +18,7 @@ export const NAV_ICONS: Record<CoreViewId, LucideIcon> = {
   places: MapIcon,
   photos: Image,
   videos: Film,
-  duplicates: CopyCheck,
+  cleanup: BrushCleaning,
   trash: Trash2,
 };
 
@@ -31,6 +33,8 @@ interface SidebarProps {
   onNavigate: (view: ViewId) => void;
   onCreateAlbum: () => void;
   onClose: () => void;
+  /** Ouvre le panneau Activité. */
+  onDetails: () => void;
   /** Glisser de vignettes en cours : les cibles possibles se signalent, celle survolée ressort. */
   dragActive?: boolean;
   dropOver?: string | null;
@@ -78,7 +82,7 @@ function NavButton({ active, icon: Icon, label, count, onClick, drop, dragActive
   );
 }
 
-export default function Sidebar({ view, nav, counts, albums, albumCounts, library, open, onNavigate, onCreateAlbum, onClose, dragActive, dropOver }: SidebarProps) {
+export default function Sidebar({ view, nav, counts, albums, albumCounts, library, open, onNavigate, onCreateAlbum, onClose, onDetails, dragActive, dropOver }: SidebarProps) {
   const sections: NavSection[] = ['main', 'collections', 'bottom'];
 
   // Sur petit écran, le menu s'ouvre par-dessus la page : Échap le referme.
@@ -123,10 +127,10 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
                   {entries.map((item) => (
                     <NavButton
                       key={item.id}
-                      active={view === item.id}
+                      active={view === item.id || (item.id === 'explore' && view.startsWith('collection:')) || (item.id === 'cleanup' && view.startsWith('cleanup:'))}
                       icon={NAV_ICONS[item.id]}
                       label={NAV_LABELS[item.id]}
-                      count={item.id === 'folders' || item.id === 'places' || item.id === 'duplicates' ? undefined : counts[item.id]}
+                      count={item.id === 'folders' || item.id === 'places' || item.id === 'cleanup' ? undefined : counts[item.id]}
                       onClick={() => navigate(item.id)}
                       drop={view === item.id ? undefined : DROP_VIEWS[item.id]}
                       dragActive={dragActive}
@@ -184,6 +188,7 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
         </nav>
 
         <div className="shrink-0 border-t border-line px-3 py-3">
+          <ActivityButton onOpen={onDetails} />
           <NavButton active={view === 'settings'} icon={SettingsIcon} label="Réglages" onClick={() => navigate('settings')} />
           <p className="mt-2 px-3 text-[13px] leading-snug text-faint">
             {library.count > 0 ? `${formatCount(library.count, 'élément')}, ${formatBytes(library.size)}` : 'Aucun dossier chargé'}

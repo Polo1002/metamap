@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { ImportStatus, MediaItem, SourceFile } from '../types';
+import type { MediaItem, SourceFile } from '../types';
+import { endActivity, dropActivity, reportActivity } from '../lib/activity';
 import { groupByRoot, isMediaSource } from '../lib/files';
 import { formatCount, formatNumber } from '../lib/format';
-import { indexSources } from '../lib/indexing';
+import { NO_RULES, renameRules, validateRules, type FolderRules } from '../lib/folderRules';
+import { combinedStatus, moveTo, startable, type QueueEntry, type QueueState, type ReadingProgress } from '../lib/importQueue';
+import { indexSources, type IndexCounts } from '../lib/indexing';
 import { keepUnreadable, planFolderImport, planImport, sortItems, type ImportPlan } from '../lib/library';
 import { dirOfPath, hidesDir, placeFolder, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
 import { applyManualPlaces } from '../lib/manualPlaces';
 import { extractMetadata } from '../lib/metadata';
 import { cacheKeyOf, deleteCached, putCached, readCachedUnder, syncCachedUnder, type CachedRecord } from '../lib/metadataCache';
-import { basename, dirname, isUnder } from '../lib/paths';
+import { basename, dirname, isUnder, volumeOf } from '../lib/paths';
 import { createPace } from '../lib/readingPace';
 import { isStringArray, usePersistentState, readStored, storageSaved } from '../lib/storage';
 import { afterNextPaint, perfRecord, perfTimer } from '../lib/perf';
@@ -71,8 +74,30 @@ export type FolderProblem = 'missing' | 'denied' | 'unreadable';
 type ImportRequest =
   | { kind: 'files'; sources: SourceFile[] }
   | { kind: 'folder'; path: string; mode: FolderMode }
-  /** Travail sur le disque pendant lequel aucun dossier ne doit être relu (rangement). */
-  | { kind: 'task'; run: () => Promise<void> };
+  /** Travail sur le disque pendant lequel aucun dossier ne doit être relu (rangement, doublons). */
+  | { kind: 'task'; label: string; run: () => Promise<void> };
+
+/** Une demande dans la file d'attente, puis en cours. */
+interface Entry extends QueueEntry {
+  request: ImportRequest;
+  controller: AbortController;
+  progress: ReadingProgress | null;
+  /** Nom que ce dossier va prendre dans la bibliothèque : deux dossiers lus ensemble n'ont pas le même. */
+  reserved?: string;
+}
+
+const NO_QUEUE: QueueState = { running: [], waiting: [] };
+let nextEntry = 1;
+
+/** Attend `work`, ou s'arrête dès que `signal` le demande ; ce qui arrive ensuite est ignoré. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new DOMException('Lecture arrêtée', 'AbortError'));
+    if (signal.aborted) return abort();
+    signal.addEventListener('abort', abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 
 /** Messages d'un dossier suivi qui n'a pas pu être relu. Ses photos déjà affichées le restent. */
 const FOLDER_PROBLEMS: Record<FolderProblem, (name: string) => Pick<ToastInput, 'title' | 'description'>> = {
@@ -99,10 +124,14 @@ let restoreStarted = false;
 export function useLibrary(notify: (toast: ToastInput) => void) {
   const [items, setItemsState] = useState<MediaItem[]>([]);
   const itemsRef = useRef<MediaItem[]>([]);
-  const [importStatus, setImportStatus] = useState<ImportStatus | null>(null);
+  const [queue, setQueue] = useState<QueueState>(NO_QUEUE);
+  /** Fichiers que l'application n'a pas pu ouvrir à la dernière lecture de leur dossier. */
+  const [unopened, setUnopened] = useState<readonly SourceFile[]>([]);
 
   const [excluded, setExcluded] = usePersistentState('excluded', loadIdList('excluded'));
   const [folders, setFolders] = usePersistentState<LinkedFolder[]>('folders', () => readStored('folders', [], validateFolders));
+  /** Dossiers exclus des doublons, prioritaires, à ne pas analyser… (lib/folderRules.ts). */
+  const [folderRules, setFolderRules] = usePersistentState<FolderRules>('folderRules', () => readStored('folderRules', NO_RULES, validateRules));
   const [missingFolders, setMissingFolders] = useState<ReadonlyMap<string, FolderProblem>>(() => new Map());
   const missingRef = useRef(missingFolders);
   useEffect(() => {
@@ -122,6 +151,11 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   useEffect(() => {
     foldersRef.current = folders;
   }, [folders]);
+
+  /** File d'attente et lectures en cours : valeurs courantes, montrées par `publish`. */
+  const waitingRef = useRef<Entry[]>([]);
+  const runningRef = useRef<Entry[]>([]);
+  const busyRef = useRef(false);
 
   const { record, undoEntry, undo, undoLabel, clearUndo } = useUndoStack();
   const collections = useCollections({ record, undoEntry, notifyRef, items, itemsRef });
@@ -149,8 +183,9 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     (from: string, to: string) => {
       renameCollectionIds((id) => renamePrefix(id, from, to));
       setExcluded((previous) => previous.map((id) => renamePrefix(id, from, to)));
+      setFolderRules((previous) => renameRules(previous, from, to));
     },
-    [renameCollectionIds, setExcluded],
+    [renameCollectionIds, setExcluded, setFolderRules],
   );
 
   // -------------------------------------------------------------------------
@@ -199,14 +234,17 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   /**
    * Application quittée ou disque débranché pendant un rangement : la bibliothèque ne sait pas encore
    * où sont les fichiers. À faire avant de relire un dossier, sinon les favoris viseraient l'ancien chemin.
+   * `volume` : si d'autres disques sont lus en même temps, chacun ne s'occupe que du sien.
    */
-  const settleMoves = useCallback(async () => {
+  const settleMoves = useCallback(async (volume: string) => {
     if (!unsettledRef.current) return;
     try {
       const { ready, waiting } = await pendingMoves();
+      const alone = runningRef.current.length <= 1;
       let left = waiting;
       for (const { id, root, label, moved } of ready) {
-        if (await followMoves(dirOfPath(root, foldersRef.current) ?? label, root, moved)) await settleOrganize(id);
+        if (!alone && volumeOf(root) !== volume) left += 1;
+        else if (await followMoves(dirOfPath(root, foldersRef.current) ?? label, root, moved)) await settleOrganize(id);
         else left += 1;
       }
       unsettledRef.current = left > 0;
@@ -216,13 +254,41 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   }, [followMoves]);
 
   // -------------------------------------------------------------------------
-  // Import (une file d'attente : un dossier à la fois)
+  // Import (une file d'attente : un dossier à la fois par disque, voir lib/importQueue.ts)
   // -------------------------------------------------------------------------
 
-  const queueRef = useRef<ImportRequest[]>([]);
-  const runningRef = useRef(false);
-  const { track, noteRead, noteAdded, forgetRead } = useFileTracking({ notifyRef, itemsRef, foldersRef, missingRef, busyRef: runningRef, ...collections });
-  const abortRef = useRef<AbortController | null>(null);
+  const { track, noteRead, noteAdded, forgetRead } = useFileTracking({ notifyRef, itemsRef, foldersRef, missingRef, busyRef, ...collections });
+
+  /** Montre l'état de la file d'attente. */
+  const publish = useCallback(() => {
+    const view = ({ id, kind, label, path }: Entry): QueueEntry => ({ id, kind, label, path });
+    setQueue({ running: runningRef.current.map((entry) => ({ ...view(entry), progress: entry.progress })), waiting: waitingRef.current.map(view) });
+  }, []);
+
+  const setProgress = useCallback(
+    (entry: Entry, progress: ReadingProgress, counts?: IndexCounts) => {
+      entry.progress = progress;
+      const facts: Array<[string, string]> = counts
+        ? [
+            ['Lus sur le disque', formatNumber(counts.extracted, 0)],
+            ['Déjà connus', formatNumber(counts.reused + counts.fromCache, 0)],
+          ]
+        : [];
+      if (counts && counts.failed > 0) facts.push(['Illisibles', formatNumber(counts.failed, 0)]);
+      reportActivity(`lecture:${entry.id}`, {
+        kind: 'read',
+        title: `Lecture de « ${entry.label} »`,
+        unit: ['fichier', 'fichiers'],
+        done: progress.current,
+        total: progress.total,
+        note: progress.total === 0 ? 'Recherche des photos et vidéos…' : undefined,
+        facts,
+        stop: () => entry.controller.abort(),
+      });
+      publish();
+    },
+    [publish],
+  );
   /** Pour relancer une lecture depuis un message : `importFolders` est défini plus bas. */
   const importFoldersRef = useRef<(paths: string[], mode?: FolderMode) => void>(() => undefined);
 
@@ -233,6 +299,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
    */
   const indexPlan = useCallback(
     async (
+      entry: Entry,
       plan: ImportPlan,
       cachePrefix: string,
       {
@@ -252,11 +319,10 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       } = {},
     ) => {
       const name = basename(plan.dir);
-      const controller = new AbortController();
-      abortRef.current = controller;
+      const { controller } = entry;
       const total = plan.sources.length;
       let lastUpdate = 0;
-      setImportStatus({ folder: name, current: 0, total, queued: queueRef.current.length });
+      setProgress(entry, { current: 0, total });
 
       const own = itemsRef.current.filter((item) => isUnder(item.id, plan.dir));
       const before = absorbed.length === 0 ? own : itemsRef.current.filter((item) => isUnder(item.id, plan.dir) || absorbed.some(({ label }) => isUnder(item.id, label)));
@@ -321,11 +387,11 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         reuse,
         cached,
         fresh,
-        onProgress: (done, ready) => {
+        onProgress: (done, ready, counts) => {
           const now = performance.now();
           if (done === total || now - lastUpdate > PROGRESS_INTERVAL_MS) {
             lastUpdate = now;
-            setImportStatus({ folder: name, current: done, total, queued: queueRef.current.length, remaining: pace(done, now) });
+            setProgress(entry, { current: done, total, remaining: pace(done, now) }, counts);
           }
           if (now - lastSaved > SAVE_INTERVAL_MS) {
             lastSaved = now;
@@ -344,7 +410,6 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         checkDisk();
         await checking;
       }
-      abortRef.current = null;
       indexTimer({ files: total, reused: result.reused, fromCache: result.fromCache, extracted: result.extracted, failed: result.failed });
 
       if (controller.signal.aborted) {
@@ -381,10 +446,12 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       void afterNextPaint().then(() => importTimer({ files: total, items: itemsRef.current.length, painted: true }));
       // Un fichier illisible est toujours à sa place : il n'est pas à chercher ailleurs.
       for (const { label } of absorbed) forgetRead(label);
-      noteRead(plan.dir, { unreadable: unreadableDirs, failed: new Set(result.failed > 0 ? plan.sources.map(({ path }) => path).filter((id) => !keptIds.has(id)) : []) });
+      const failed = result.failed > 0 ? plan.sources.filter(({ path }) => !keptIds.has(path)) : [];
+      noteRead(plan.dir, { unreadable: unreadableDirs, failed: new Set(failed.map(({ path }) => path)) });
+      setUnopened((previous) => [...previous.filter(({ path }) => !replaced.some((dir) => isUnder(path, dir))), ...failed]);
       return { ...result, difference: result.items.length - before.length };
     },
-    [forgetRead, markTrashed, noteRead, setExcluded, updateItems],
+    [forgetRead, markTrashed, noteRead, setExcluded, setProgress, updateItems],
   );
 
   const announce = useCallback((plan: ImportPlan, result: { items: MediaItem[]; failed: number; difference: number }) => {
@@ -417,7 +484,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
   /** Version web : fichiers choisis ou déposés dans le navigateur. */
   const processFiles = useCallback(
-    async (sources: SourceFile[]) => {
+    async (entry: Entry, sources: SourceFile[]) => {
       const media = sources.filter(isMediaSource);
       const selectedName = sources[0] ? basename(sources[0].path.split('/')[0]) : 'Dossier';
       if (media.length === 0) {
@@ -430,7 +497,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         handleUnchanged(plan, false);
         return;
       }
-      const result = await indexPlan(plan, `${plan.dir}/`);
+      const result = await indexPlan(entry, plan, `${plan.dir}/`);
       if (typeof result === 'object') announce(plan, result);
     },
     [announce, handleUnchanged, indexPlan],
@@ -438,17 +505,22 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
   /** Application Mac : dossier du disque, lu par l'application puis mémorisé. */
   const processFolder = useCallback(
-    async (path: string, mode: FolderMode) => {
+    async (entry: Entry, path: string, mode: FolderMode) => {
       const linked = foldersRef.current.find((folder) => folder.path === path);
       // Suivi en direct : la progression n'apparaît que s'il y a des fichiers à lire.
-      if (mode !== 'watch') setImportStatus({ folder: linked?.label ?? basename(path), current: 0, total: 0, queued: queueRef.current.length });
+      if (mode !== 'watch') setProgress(entry, { current: 0, total: 0 });
+      const resume = () => importFoldersRef.current([path], mode === 'refresh' ? 'refresh' : 'add');
 
       let scan: ScanResult;
       try {
         const scanTimer = perfTimer('scan');
-        scan = await scanFolder(path);
+        scan = await unlessAborted(scanFolder(path), entry.controller.signal);
         scanTimer({ files: scan.files.length });
       } catch (error) {
+        if (entry.controller.signal.aborted) {
+          notifyRef.current({ tone: 'info', title: `Lecture de « ${entry.label} » arrêtée`, description: 'La bibliothèque est restée inchangée.', action: { label: 'Reprendre', onClick: resume } });
+          return;
+        }
         console.warn(error);
         forgetUnfinished(path);
         const problem = scanProblemOf(error);
@@ -477,8 +549,10 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         label = owner.label;
         dir = root === owner.path ? owner.label : `${owner.label}/${root.slice(owner.path.length + 1)}`;
       } else {
-        const taken = new Set(current.filter((folder) => !absorbed.includes(folder)).map((folder) => folder.label));
+        const elsewhere = runningRef.current.flatMap(({ reserved }) => reserved ?? []);
+        const taken = new Set([...current.filter((folder) => !absorbed.includes(folder)).map((folder) => folder.label), ...elsewhere]);
         label = uniqueLabel(scan.name, root, taken);
+        entry.reserved = label;
         dir = label;
       }
 
@@ -523,13 +597,13 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
 
       const newPlace = (folder: LinkedFolder) => `${label}/${folder.path.slice(root.length + 1)}`;
       if (!owner) rememberUnfinished(root);
-      const result = await indexPlan(plan, `${root}/`, {
+      const result = await indexPlan(entry, plan, `${root}/`, {
         absorbed: absorbed.map((folder) => ({ label: folder.label, dir: newPlace(folder) })),
         unreadableDirs,
         // Les informations déjà lues d'un dossier suivi à part restent aussi en mémoire.
         unreadable: [...scan.unreadable.map((rel) => under(root, rel)), ...separate.map((folder) => folder.path)],
         present: () => folderPresent(root, scan.device).catch(() => true),
-        resume: () => importFoldersRef.current([path], mode === 'refresh' ? 'refresh' : 'add'),
+        resume,
       });
       forgetUnfinished(root);
       if (typeof result !== 'object') forgetRead(dir);
@@ -556,57 +630,90 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         notifyRef.current({ tone: 'info', title: `${formatCount(result.failed, 'fichier illisible ignoré', 'fichiers illisibles ignorés')} dans « ${basename(plan.dir)} »` });
       }
     },
-    [announce, forgetRead, handleUnchanged, indexPlan, noteAdded, noteRead, renameIds, setFolders, setMissing, updateItems],
+    [announce, forgetRead, handleUnchanged, indexPlan, noteAdded, noteRead, renameIds, setFolders, setMissing, setProgress, updateItems],
   );
 
-  const runQueue = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    try {
-      while (queueRef.current.length > 0) {
-        const next = queueRef.current.shift()!;
-        try {
-          if (next.kind === 'files') await processFiles(next.sources);
-          else if (next.kind === 'task') await next.run();
-          else {
-            await settleMoves();
-            await processFolder(next.path, next.mode);
-          }
-        } catch (error) {
-          console.error(error);
-          notifyRef.current({ tone: 'error', title: 'L’import a échoué', description: 'Réessayez ; si le problème persiste, redémarrez MetaMap.' });
+  /** Application Mac : suivi en direct des dossiers (fichiers ajoutés, modifiés ou supprimés dans le Finder). */
+  const syncWatch = useCallback(() => {
+    if (!isDesktopApp) return;
+    void watchFolders(foldersRef.current.filter((folder) => !missingRef.current.has(folder.path)).map((folder) => folder.path)).catch((error: unknown) =>
+      console.warn('Suivi des dossiers indisponible', error),
+    );
+  }, []);
+
+  /** Commence ce qui peut l'être ; appelé de nouveau à la fin de chaque lecture. */
+  const pumpRef = useRef(() => {});
+  const run = useCallback(
+    async (entry: Entry) => {
+      const { request } = entry;
+      try {
+        if (request.kind === 'files') await processFiles(entry, request.sources);
+        else if (request.kind === 'task') await request.run();
+        else {
+          await settleMoves(volumeOf(request.path));
+          await processFolder(entry, request.path, request.mode);
         }
+      } catch (error) {
+        console.error(error);
+        notifyRef.current({ tone: 'error', title: 'L’import a échoué', description: 'Réessayez ; si le problème persiste, redémarrez MetaMap.' });
+      } finally {
+        // Dossier inchangé : rien à raconter.
+        if (!entry.progress?.total) dropActivity(`lecture:${entry.id}`);
+        else endActivity(`lecture:${entry.id}`, entry.controller.signal.aborted ? 'stopped' : 'finished');
+        runningRef.current = runningRef.current.filter((other) => other !== entry);
+        pumpRef.current();
       }
-    } finally {
-      runningRef.current = false;
-      setImportStatus(null);
+    },
+    [processFiles, processFolder, settleMoves],
+  );
+
+  useEffect(() => {
+    pumpRef.current = () => {
+      const started = startable(waitingRef.current, runningRef.current);
+      waitingRef.current = waitingRef.current.filter((entry) => !started.includes(entry));
+      runningRef.current = [...runningRef.current, ...started];
+      const wasBusy = busyRef.current;
+      busyRef.current = runningRef.current.length > 0;
+      for (const entry of started) void run(entry);
+      publish();
+      if (busyRef.current || !wasBusy) return;
       // Les dossiers lus sont désormais ouverts dans l'application : on peut les suivre.
-      syncWatchRef.current();
+      syncWatch();
       // Une fois tous les dossiers lus : un fichier a pu passer de l'un à l'autre.
       setTimeout(() => void track(), TRACK_DELAY_MS);
-    }
-  }, [processFiles, processFolder, settleMoves, track]);
+    };
+  }, [publish, run, syncWatch, track]);
 
-  const enqueue = useCallback(
-    (requests: ImportRequest[], announceQueued: boolean) => {
-      // Un dossier déjà en attente de relecture n'est pas ajouté une seconde fois.
-      const waiting = (request: ImportRequest) =>
-        request.kind === 'folder' &&
-        request.mode !== 'add' &&
-        queueRef.current.some((queued) => queued.kind === 'folder' && queued.path === request.path && queued.mode !== 'add');
-      requests = requests.filter((request) => !waiting(request));
-      if (requests.length === 0) return;
-      queueRef.current.push(...requests);
-      if (runningRef.current) {
-        setImportStatus((status) => (status ? { ...status, queued: queueRef.current.length } : status));
-        if (announceQueued) {
-          notifyRef.current({ tone: 'info', title: 'Dossier ajouté à la file d’attente', description: 'Il sera chargé à la fin de l’import en cours.' });
-        }
-      }
-      void runQueue();
-    },
-    [runQueue],
-  );
+  const enqueue = useCallback((requests: ImportRequest[], announceQueued: boolean) => {
+    // Un dossier déjà en attente de relecture n'est pas ajouté une seconde fois.
+    const isWaiting = (request: ImportRequest) =>
+      request.kind === 'folder' &&
+      request.mode !== 'add' &&
+      waitingRef.current.some((queued) => queued.request.kind === 'folder' && queued.path === request.path && queued.request.mode !== 'add');
+    const entries = requests
+      .filter((request) => !isWaiting(request))
+      .map((request): Entry => {
+        const path = request.kind === 'folder' ? request.path : null;
+        const label =
+          request.kind === 'task'
+            ? request.label
+            : request.kind === 'files'
+              ? (request.sources[0]?.path.split('/')[0] ?? 'Dossier')
+              : (foldersRef.current.find((folder) => folder.path === path)?.label ?? basename(request.path));
+        return { id: nextEntry++, kind: request.kind, label, path, request, controller: new AbortController(), progress: null };
+      });
+    if (entries.length === 0) return;
+    waitingRef.current = [...waitingRef.current, ...entries];
+    pumpRef.current();
+    const late = entries.filter((entry) => waitingRef.current.includes(entry));
+    if (announceQueued && late.length > 0) {
+      notifyRef.current({
+        tone: 'info',
+        title: late.length === 1 ? 'Dossier ajouté à la file d’attente' : `${formatCount(late.length, 'dossier ajouté', 'dossiers ajoutés')} à la file d’attente`,
+        description: 'La lecture en cours sur ce disque passe d’abord. L’ordre se change dans le panneau Activité.',
+      });
+    }
+  }, []);
 
   /** Version web : fichiers d'un ou plusieurs dossiers choisis ou déposés. */
   const importSources = useCallback(
@@ -658,18 +765,10 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     });
   }, [importFolders]);
 
-  // Application Mac : suivi en direct des dossiers (fichiers ajoutés, modifiés ou supprimés dans le Finder).
-  const syncWatchRef = useRef(() => {});
   useEffect(() => {
-    if (!isDesktopApp) return;
-    syncWatchRef.current = () => {
-      void watchFolders(foldersRef.current.filter((folder) => !missingRef.current.has(folder.path)).map((folder) => folder.path)).catch((error: unknown) =>
-        console.warn('Suivi des dossiers indisponible', error),
-      );
-    };
     // Dossiers retirés ou oubliés : le suivi s'arrête pour eux (les ajouts sont suivis après leur lecture).
-    if (!runningRef.current) syncWatchRef.current();
-  }, [folders, missingFolders]);
+    if (!busyRef.current) syncWatch();
+  }, [folders, missingFolders, syncWatch]);
 
   useEffect(() => {
     if (!isDesktopApp) return;
@@ -682,9 +781,21 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     });
   }, [importFolders]);
 
+  /** Arrête toutes les lectures, en cours et en attente ; les autres travaux ont leur propre bouton. */
   const cancelImport = useCallback(() => {
-    queueRef.current = queueRef.current.filter((request) => request.kind === 'task');
-    abortRef.current?.abort();
+    waitingRef.current = waitingRef.current.filter((entry) => entry.kind === 'task');
+    for (const entry of runningRef.current) if (entry.kind !== 'task') entry.controller.abort();
+    publish();
+  }, [publish]);
+
+  /** File d'attente modifiée en direct : changer l'ordre, retirer un dossier. */
+  const moveInQueue = useCallback((id: number, index: number) => {
+    waitingRef.current = moveTo(waitingRef.current, id, index);
+    pumpRef.current();
+  }, []);
+  const removeFromQueue = useCallback((id: number) => {
+    waitingRef.current = waitingRef.current.filter((entry) => entry.id !== id || entry.kind === 'task');
+    pumpRef.current();
   }, []);
 
   // -------------------------------------------------------------------------
@@ -697,6 +808,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       const unlinked = foldersRef.current.find((folder) => folder.label === root);
       forgetRead(root);
       updateItems((previous) => previous.filter((item) => item.root !== root));
+      setUnopened((previous) => previous.filter(({ path }) => !isUnder(path, root)));
       if (unlinked) setFolders((previous) => previous.filter((folder) => folder.path !== unlinked.path));
       const entry = record(`Retrait du dossier « ${root} »`, () => {
         updateItems((previous) => sortItems([...previous.filter((item) => item.root !== root), ...removed], 'date-desc'));
@@ -726,6 +838,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     releaseThumbnails(itemsRef.current);
     for (const root of new Set(itemsRef.current.map((item) => item.root))) forgetRead(root);
     updateItems(() => []);
+    setUnopened([]);
     setFolders([]);
   }, [cancelImport, forgetRead, setFolders, updateItems]);
 
@@ -754,14 +867,31 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     [copyPlace, updateItems],
   );
 
+  /**
+   * Travail sur le disque, seul : il attend la fin des lectures en cours. `signal` : arrêté avant d'avoir
+   * commencé, il quitte la file d'attente et la promesse est refusée.
+   */
   const runExclusive = useCallback(
-    <T,>(work: () => Promise<T>): Promise<T> =>
+    <T,>(label: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> =>
       new Promise<T>((resolve, reject) => {
-        const run = () => {
-          unsettledRef.current = true;
-          return work().then(resolve, reject);
+        const abort = () => {
+          const waiting = waitingRef.current.find((entry) => entry.request === request);
+          if (!waiting) return;
+          waitingRef.current = waitingRef.current.filter((entry) => entry !== waiting);
+          pumpRef.current();
+          reject(new DOMException('Travail retiré de la file d’attente', 'AbortError'));
         };
-        enqueue([{ kind: 'task', run }], false);
+        const request: ImportRequest = {
+          kind: 'task',
+          label,
+          run: () => {
+            unsettledRef.current = true;
+            signal?.removeEventListener('abort', abort);
+            return work().then(resolve, reject);
+          },
+        };
+        signal?.addEventListener('abort', abort, { once: true });
+        enqueue([request], false);
       }),
     [enqueue],
   );
@@ -800,12 +930,22 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     [purgeIds, updateItems],
   );
 
+  const importStatus = useMemo(() => combinedStatus(queue), [queue]);
   // Les lieux ajoutés à la main l'emportent sur le GPS des fichiers.
   const placedItems = useMemo(() => applyManualPlaces(items, collections.manualPlaces), [items, collections.manualPlaces]);
 
   return {
     items: placedItems,
     importStatus,
+    queue,
+    moveInQueue,
+    removeFromQueue,
+    unopened,
+    folderRules,
+    setFolderRules,
+    kept: collections.kept,
+    keepItems: collections.keepItems,
+    unkeepAll: collections.unkeepAll,
     favorites: collections.favorites,
     trash: collections.trash,
     hidden: collections.hidden,

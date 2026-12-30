@@ -2,6 +2,8 @@ import type { CoreViewId, MediaItem, SortOption, SourceFile } from '../types';
 import { formatMonth, monthKey, normalizeText } from './format';
 import { cameraLabel, isScreenshotName } from './metadataParsers';
 import { dirname, isUnder, rootOf } from './paths';
+import type { Need } from './searchQuery';
+import { singular } from './words';
 
 // ---------------------------------------------------------------------------
 // Qualité
@@ -80,7 +82,7 @@ function searchableText(item: MediaItem): string {
       item.lens ?? '',
       item.settings.join(' '),
       item.description ?? '',
-      item.kind === 'video' ? 'vidéo video' : 'photo image',
+      item.kind === 'video' ? 'vidéos videos' : 'photos images',
       item.width && item.height ? `${item.width}x${item.height} ${megapixels(item)} mpx ${megapixels(item)}mpx` : '',
     ];
     text = normalizeText(parts.join(' '));
@@ -89,13 +91,32 @@ function searchableText(item: MediaItem): string {
   return text;
 }
 
-/** Tous les mots de la recherche doivent apparaître (nom, dossier, mois, appareil, réglages, dimensions…). */
-export function searchItems(items: MediaItem[], query: string): MediaItem[] {
-  const terms = normalizeText(query).split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return items;
+/** Réponses de l'analyse des photos : pour chaque demande (`Need.key`), les chemins trouvés. */
+export type ContentMatches = ReadonlyMap<string, ReadonlySet<string>>;
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Les informations d'un fichier répondent-elles à la demande ? Un mot se cherche partout (« 0012 »
+ * trouve IMG_0012), sauf celui d'un contenu connu : « mer » ne doit pas trouver « Numérique ».
+ */
+function informationTest({ words, whole }: Need): (text: string) => boolean {
+  if (!whole) return (text) => words.every((word) => text.includes(word));
+  const tests = words.map((word) => new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${escapeRegExp(word)}|${escapeRegExp(singular(word))}[sx]?)(?:$|[^\\p{L}\\p{N}])`, 'u'));
+  return (text) => tests.every((test) => test.test(text));
+}
+
+/**
+ * Chaque demande doit être satisfaite, par les informations du fichier (nom, dossier, mois, appareil,
+ * réglages, dimensions…) ou par ce que l'analyse a vu et lu dans la photo.
+ */
+export function searchItems(items: MediaItem[], needs: readonly Need[], found?: ContentMatches): MediaItem[] {
+  if (needs.length === 0) return items;
+  const tests = needs.map((need) => ({ key: need.key, matches: informationTest(need) }));
   return items.filter((item) => {
     const text = searchableText(item);
-    return terms.every((term) => text.includes(term));
+    const { path } = item.file;
+    return tests.every(({ key, matches }) => matches(text) || (path !== null && found?.get(key)?.has(path)));
   });
 }
 

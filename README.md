@@ -42,8 +42,13 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 - **Palette de commandes (⌘K)** : aller à une vue ou un album, trier, changer le thème ou la taille des vignettes, exporter, ouvrir un fichier par son nom. `?` affiche l'aide des raccourcis.
 - **Export des informations** en CSV (tableur Excel ou Numbers en français) : nom, dossier, date, appareil, objectif, réglages, dimensions, durée, codec, coordonnées, ville, lieu ajouté à la main, taille, favori, albums.
 - **Lieu ajouté à la main** pour une photo sans GPS (appareil photo, scan) ou au GPS faux : sur la carte, par une ville de la liste hors ligne, ou comme une photo prise peu avant ou après (MetaMap la propose). Le lieu est gardé dans MetaMap, le fichier n'est pas modifié. Depuis le panneau d'informations ou le clic droit, pour une ou plusieurs photos.
-- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée plusieurs fois, sous un autre nom ou dans un autre dossier). Les groupes s'affichent pendant la recherche, qu'on peut arrêter puis reprendre.
+- **Ménage** : un onglet pour faire de la place, par sorte de fichiers. Doublons, photos et vidéos floues (trois niveaux de sévérité), fichiers de plus de 100 Mo, vidéos de moins de deux secondes, très petites images, reçus et papiers. Rien n'est coché d'avance ; « Garder » retire une photo de la liste pour de bon.
+  - *Fichiers illisibles* : vides, abîmés ou d'un format que macOS ne connaît pas. Ils ne s'affichent que là, et cette page n'existe que s'il y en a ; « Réessayer » les fait relire.
+  - *Le flou est une mesure, pas un jugement* : un ciel ou un mur lisse peut se retrouver dans la liste, et une vidéo est jugée sur une seule image. Les photos floues, les papiers et les fichiers abîmés viennent de l'analyse des photos, donc de l'application Mac seulement.
+- **Activité** : un panneau montre chaque travail en cours (lecture, analyse, doublons, copie, rangement) avec sa vitesse, son temps restant, ses nombres et ses courbes. La file d'attente des dossiers s'y réordonne pendant la lecture, et l'ordre de l'analyse aussi. Sur batterie, l'analyse attend ; « Analyser maintenant » la lance quand même. Un dossier est lu à la fois par disque, et jusqu'à trois disques différents avancent ensemble.
+- **Doublons** (dans Ménage) : les fichiers identiques octet pour octet (même photo enregistrée plusieurs fois, sous un autre nom ou dans un autre dossier). Les groupes s'affichent pendant la recherche, qu'on peut arrêter puis reprendre.
   - *La copie gardée* est celle qui a ses fichiers d'informations (`.xmp`, `.aae`, `.json`), puis celle du dossier le plus parlant (`20190420_Bruges` plutôt que `DCIM`), l'original plutôt que « (1) », la moins enfouie. On peut en choisir une autre.
+  - *Dossiers prioritaires et dossiers exclus* : la copie d'un dossier prioritaire est toujours celle qu'on garde, avec les informations des autres ; un dossier exclu n'est jamais comparé et ses fichiers ne bougent pas.
   - *Elle reprend ce que les autres ont en plus* : favori, albums, lieu ajouté et, dans l'application Mac, étiquettes et commentaires du Finder, et la plus ancienne date de fichier plausible (ni 1er janvier 1980, ni date d'avant la prise de vue). Son contenu n'est jamais modifié.
   - *Ce qui se contredit est mis à part* (lieux ajoutés différents, étiquettes différentes, fichiers d'informations différents) : ces groupes sont signalés et ne partent pas avec « Mettre les copies en trop à la corbeille ».
   - *Sans risque* : avant toute mise à la corbeille, l'application Mac vérifie que chaque fichier n'a pas changé et compare en entier ceux de plus de 4 Mo. ⌘Z remet tout en place, dates et étiquettes comprises. Chaque disque est comparé à part : une copie gardée sur un autre disque sert peut-être de sauvegarde, elle n'est jamais proposée.
@@ -78,6 +83,7 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 - Les photos et vidéos sont lues localement ; aucune n'est transmise. L'application Mac ne peut lire que les dossiers que vous avez ouverts vous-même.
 - Les **fonds de carte** viennent d'OpenStreetMap (seules les coordonnées des tuiles affichées sont demandées).
 - Le **nom de la ville** (liste des lieux, panneau d'informations) est trouvé sur l'ordinateur, sans connexion. Un nom plus précis (rue, quartier) est demandé au service Nominatim d'OpenStreetMap avec des coordonnées arrondies (environ 100 m), seulement à l'ouverture d'un lieu ; ce réglage se désactive dans Réglages > Carte.
+- **Analyse des photos** (application Mac) : ce que montre une photo, le texte et les codes qu'on y lit, la présence de visages (sans savoir de qui) sont trouvés par macOS sur l'ordinateur, sans connexion. Les résultats restent dans un fichier de l'application, à part des sauvegardes et des exports ; un bouton des Réglages les efface.
 - Favoris, albums, corbeille, dossiers masqués et réglages sont enregistrés localement : dans le stockage du navigateur pour la version web, dans un fichier de l'application sur Mac. Les métadonnées déjà lues sont gardées pour accélérer les ouvertures suivantes.
 - **Version web** : les vignettes sont fabriquées hors de la page (Web Workers), sans saccade pendant le défilement, et gardées dans le navigateur d'une visite à l'autre (12 000 au plus, effaçables depuis les Réglages). Quand la page est calme, celles qui manquent sont préparées en arrière-plan.
 
@@ -90,9 +96,9 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Données dans un fichier, avec sauvegardes** : favoris, albums, corbeille, dossiers et réglages sont enregistrés à chaque changement dans `~/Library/Application Support/com.polo1002.metamap/bibliotheque.json`, sans jamais laisser de fichier à moitié écrit. Avant le premier changement de chaque journée, l'état précédent est copié dans `sauvegardes/` (14 jours gardés) ; Réglages > Données permet de restaurer une copie, d'exporter ou d'importer une sauvegarde. Un fichier abîmé est mis de côté et la dernière copie lisible reprise. Au premier lancement de cette version, les données de l'ancien stockage y sont reprises (sans être effacées).
 - **Vraie Corbeille** : vider la corbeille de MetaMap met les fichiers dans la Corbeille du Mac, d'où on peut les récupérer depuis le Finder. Chaque fichier est vérifié juste avant (même taille, même date) : si une autre carte du même nom a pris sa place, ou s'il a changé, il reste où il est.
 - **Retouches enregistrées à côté de l'original**, sans jamais écraser un fichier existant.
-- **Rangement en vrais dossiers** (page Dossiers, « Ranger… ») : les photos et vidéos d'un dossier sont réparties sur le disque par date et par lieu, `2026/2026-07-14 Lyon/`, ou par mois, `2026/2026-07/`. Ces noms se lisent sur Mac, Windows et NAS, et les noms des fichiers ne changent pas.
+- **Rangement en vrais dossiers** (page Dossiers, « Ranger… ») : les photos et vidéos d'un dossier sont réparties sur le disque par année, par mois, puis par jour et par lieu : `2026/2026-07/2026-07-14 Lyon/`. Un jour a son dossier à partir de 6 photos ; les autres restent dans celui du mois. On peut aussi s'arrêter aux mois, `2026/2026-07/`. Ces noms se lisent sur Mac, Windows et NAS, et les noms des fichiers ne changent pas.
   - *Seulement les dossiers réservés aux photos* : un dossier qui contient autre chose (document, projet, photothèque, carte d'appareil photo) n'est pas rangé ; MetaMap dit pourquoi et propose les sous-dossiers qui peuvent l'être. Les dossiers que vous avez nommés restent tels quels, sauf si vous les choisissez ; ceux qui portent déjà une date et un nom (`20190420_Bruges`) ne sont pas proposés.
-  - *Une journée, un dossier* : une journée passée dans plusieurs villes ou plusieurs pays n'est pas coupée ; son dossier porte le nom de la ville principale, et d'une deuxième si elle compte pour au moins 30 % des photos situées (`2026-07-15 Londres et Paris`). Des photos ajoutées plus tard rejoignent le dossier de ce jour, même renommé. Une vidéo, dont la date est enregistrée en heure universelle, est rangée au jour du lieu où elle a été filmée.
+  - *Une journée, un dossier* : une journée passée dans plusieurs villes ou plusieurs pays n'est pas coupée ; son dossier porte le nom de la ville principale, et d'une deuxième si elle compte pour au moins 30 % des photos situées (`2026-07-15 Londres et Paris`). Des photos ajoutées plus tard rejoignent le dossier de ce jour, même renommé, ou placé directement dans l'année. Une vidéo, dont la date est enregistrée en heure universelle, est rangée au jour du lieu où elle a été filmée.
   - *Aperçu avant tout déplacement*, avec les noms de dossiers modifiables et la liste de ce qui reste en place : fichiers sans date sûre, ou dont le nom est déjà pris à l'arrivée.
   - *Fichiers liés déplacés ensemble* : photo brute et JPEG, Live Photo, retouches (`.xmp`, `.aae`), vidéo de drone et `.srt`, informations de Google Photos (`.json`).
   - *Sans risque* : aucun fichier n'est remplacé, copié ni supprimé, et un journal écrit avant le premier déplacement permet de tout remettre en place, même après avoir quitté MetaMap. Favoris, albums, corbeille et lieux ajoutés suivent les fichiers, y compris si l'application s'arrête en plein rangement.
@@ -100,6 +106,17 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Lecture qui reprend** : pendant une longue lecture, ce qui est lu est gardé toutes les 5 secondes. Arrêtée, ou interrompue par la fermeture de l'application, elle repart de là où elle en était. Le temps restant est affiché, et les nouvelles photos apparaissent au fur et à mesure, même si le dossier en contient d'autres déjà ouverts. La première lecture d'un disque dur reste longue (quelques dizaines de fichiers par seconde) ; les suivantes ne relisent que ce qui a changé.
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
 - **Vignettes préparées à l'avance** : sur secteur, celles de toute la bibliothèque sont fabriquées en arrière-plan (vue affichée d'abord, puis de la plus récente à la plus ancienne), en basse priorité et seulement quand l'écran ne demande rien. Pause sur batterie, en mode économie d'énergie, et avant de dépasser la place prévue. L'avancement est affiché dans les Réglages.
+- **Analyse des photos en arrière-plan** : contenu, texte, codes QR, visages, netteté, note de beauté (macOS 15 ou plus) et empreinte de ressemblance, avec les outils de macOS (Vision). Elle sert à la recherche, à la page Explorer et à l'onglet Ménage ; les photos semblables sont à venir.
+  - La photo n'est ouverte qu'une fois pour sa vignette et son analyse, et seulement lue. Environ 70 ms par photo sur un Mac M3.
+  - Mêmes règles que les vignettes : sur secteur, en basse priorité, quand l'écran ne demande rien. Les Réglages permettent de la mettre en pause, de choisir sa vitesse, de la laisser continuer sur batterie, de ne pas lire le texte (environ deux fois plus rapide) ou de laisser les vidéos de côté, d'écarter des dossiers et de tout effacer.
+  - Sur un disque lent (disque dur, NAS), les fichiers suivants sont lus d'avance pendant que l'analyse travaille sur les précédents.
+  - Les résultats sont gardés dans `~/Library/Application Support/com.polo1002.metamap/analyse.sqlite` : seules les photos nouvelles ou modifiées sont analysées ensuite. Une photo déplacée, renommée ou copiée garde la sienne ; une photo effacée du disque est oubliée.
+  - Au premier lancement d'une version, macOS prépare sa lecture du texte pendant une demi-minute environ, avant la première photo. MetaMap se relance un instant sans fenêtre pour cela : sinon, macOS 27 ne lit aucun texte jusqu'à la fermeture de l'application.
+  - Les fichiers d'iCloud ou de Google Drive qui ne sont pas téléchargés sur le Mac sont laissés de côté.
+- **Recherche dans les photos** : « plage », « chien », « feu d'artifice », mais aussi un mot écrit sur un panneau, un ticket ou une capture d'écran, seul ou avec le reste (« chien plage juillet 2023 »).
+  - Les 1 303 contenus que macOS reconnaît sont traduits en français (`src/data/contenus.tsv`), avec leurs synonymes. Pluriels, accents et mots de liaison ne comptent pas ; « chat » ne trouve pas « château ».
+  - Le panneau d'informations montre ce qui a été reconnu (un clic le recherche), le texte lu et le contenu des codes QR, à copier.
+- **Page Explorer** : des collections qui se remplissent toutes seules (plage et mer, montagne, chiens, repas, portraits, documents, tickets, QR codes…), dès trois photos. Seuls les contenus les plus sûrs y entrent.
 - **Photos HEIC affichées directement**, sans conversion.
 - **Afficher dans le Finder** et **Copier dans un dossier** remplacent le téléchargement.
 - **Copie vérifiée** vers un dossier, un disque ou une clé :
@@ -146,6 +163,7 @@ L'application est créée dans `src-tauri/target/release/bundle/macos/MetaMap.ap
 - **Application Mac** : un disque débranché puis rebranché pendant que MetaMap est ouvert n'est relu qu'avec le bouton Actualiser de la page Dossiers (ou au lancement suivant). Deux cartes du même nom qui contiennent les mêmes noms de fichiers partagent leurs favoris, albums et lieux ajoutés ; la corbeille, elle, les distingue.
 - **Fichiers déplacés hors de MetaMap** : un fichier à la fois modifié et déplacé pendant que MetaMap était fermée n'est pas reconnu, ni un fichier déplacé vers un dossier qui n'est pas ouvert dans MetaMap (il l'est dès que ce dossier est ajouté). Un fichier d'un disque débranché n'est jamais cherché ailleurs.
 - **Copie** : une clé en FAT32 arrondit les dates à 2 secondes et refuse les fichiers de plus de 4 Go. Un lieu ajouté à la main reste dans MetaMap : il n'est pas écrit dans les fichiers copiés.
+- **Recherche dans les photos** : macOS se trompe parfois, et ne connaît que des sujets courants ; il ne reconnaît ni les personnes, ni un objet précis. Une photo pas encore analysée se trouve seulement par son nom, sa date, son lieu ou son appareil. D'une vidéo, une seule image est regardée.
 - L'analyse des vidéos est plus lente que celle des photos.
 
 ## Démarrage
@@ -178,7 +196,7 @@ Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Clou
 
 `e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, favori qui suit une photo renommée, retouche qui garde ses métadonnées, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape, et `E2E_BASE=/metamap/` sert la page dans un sous-dossier, comme GitHub Pages (après `npx vite build --base /metamap/`).
 
-`e2e/rangement.test.mjs` essaie ce qui n'existe que dans l'application Mac (rangement, lecture arrêtée puis reprise, fichiers déplacés dans le Finder, copie) : la page reçoit un faux Mac, avec un petit disque en mémoire. Les vrais déplacements sont vérifiés par `cargo test --lib organize`, les vraies copies par `cargo test --lib copy` ; `METAMAP_VOLUME=<disque d'essai> cargo test --lib autre_disque -- --ignored` les essaie sur un autre format de disque.
+`e2e/rangement.test.mjs` essaie ce qui n'existe que dans l'application Mac (rangement, lecture arrêtée puis reprise, fichiers déplacés dans le Finder, copie, onglet Ménage, panneau Activité, réglages de l'analyse) : la page reçoit un faux Mac, avec un petit disque en mémoire. Les vrais déplacements sont vérifiés par `cargo test --lib organize`, les vraies copies par `cargo test --lib copy` ; `METAMAP_VOLUME=<disque d'essai> cargo test --lib autre_disque -- --ignored` les essaie sur un autre format de disque.
 
 ### Mesurer les performances
 
@@ -233,12 +251,16 @@ src/
 │   ├── useLibrary.ts       Bibliothèque : import en file d'attente, dossiers suivis en direct
 │   ├── library/            Favoris, corbeille, albums et lieux ajoutés (useCollections), pile d'annulation ⌘Z (useUndoStack), rangement en dossiers (useOrganizer), fichiers déplacés à retrouver (useFileTracking), doublons à réunir (useDuplicates)
 │   ├── useViewData.ts      Éléments de la vue : filtres, recherche, tri, regroupement, nombres
+│   ├── useContentSearch.ts Recherche complétée par ce que l'analyse a vu et lu (Mac)
+│   ├── useAutoCollections.ts  Collections de la page Explorer, tenues à jour (Mac)
 │   ├── useSelection.ts     Sélection (clic, Maj, mois, rectangle)
 │   ├── useItemActions.ts   Actions sur des éléments : albums, corbeille, export, copie
+│   ├── useDuplicateSearch.ts  Recherche des doublons, gardée d'une page à l'autre, arrêt et reprise
+│   ├── useCleanup.ts       Fichiers de l'onglet Ménage : flous, lourds, papiers, illisibles
 │   ├── useCopy.ts          Copie vérifiée vers un dossier : avancement et bilan (Mac)
 │   ├── useAppShortcuts.ts  Raccourcis clavier et commandes de la barre de menus du Mac
 │   ├── useFolderDrop.ts    Dossiers déposés sur la fenêtre
-│   ├── useThumbnailPreparation.ts  Vignettes préparées à l'avance (Mac : macOS sur secteur ; web : page calme)
+│   ├── useThumbnailPreparation.ts  Vignettes et analyse des photos faites à l'avance (Mac : macOS sur secteur ; web : vignettes, page calme)
 │   ├── useTileDrag.ts      Glisser des vignettes vers la barre latérale (au pointeur)
 │   ├── useMarquee.ts       Sélection au rectangle, avec défilement près des bords
 │   ├── useDisplayUrl.ts    Image affichable en taille réelle (conversion HEIC)
@@ -259,9 +281,16 @@ src/
 │   ├── galleryLayout.ts    Rangées de la galerie calculées d'avance (testées)
 │   ├── fullscreen.ts       Plein écran : fenêtre de l'application ou page du navigateur
 │   ├── library.ts          Filtres, recherche, tri, regroupement, plan d'import (testés)
+│   ├── searchQuery.ts      Recherche découpée en demandes : contenu, texte, informations du fichier (testée)
+│   ├── contentDictionary.ts, words.ts  Contenus en français, mots sans accents ni pluriel (testés)
+│   ├── collections.ts      Collections de la page Explorer (testées)
 │   ├── filters.ts          Filtres rapides et leurs nombres (testés)
 │   ├── exportCsv.ts        Export des informations en CSV (testé)
 │   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
+│   ├── activity.ts         Travaux en cours : nombres, vitesse, temps restant, courbes (testés)
+│   ├── importQueue.ts      File d'attente des dossiers : un par disque, ordre modifiable (testée)
+│   ├── folderRules.ts      Dossiers prioritaires, exclus ou non analysés (testés)
+│   ├── cleanup.ts          Sortes de fichiers à trier, seuils du flou (testés)
 │   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
 │   ├── duplicateMerge.ts   Ce que la copie gardée reprend des autres, et ce qui se contredit (testé)
 │   ├── duplicateSearch.ts  Recherche des doublons par petits lots
@@ -276,7 +305,8 @@ src/
 │   ├── indexing.ts         Lecture des fichiers d'un dossier : par lots par macOS, sinon dans la page (testée)
 │   ├── linkedFolders.ts    Dossiers suivis : noms uniques, renommage (testé)
 │   ├── organize/           Rangement : fichiers liés et dates des noms (fileNames), dossiers réservés aux photos (reserved), plan (plan) (testés)
-│   ├── readingPace.ts      Temps restant d'une lecture (testé)
+│   ├── readingPace.ts      Temps restant d'une lecture ou de l'analyse (testé)
+│   ├── analysisStatus.ts   Avancement de l'analyse des photos, en mots (testé)
 │   ├── unfinishedFolders.ts Lectures interrompues, à reprendre au lancement
 │   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
@@ -286,17 +316,20 @@ src/
 └── components/
     ├── Gallery.tsx, PlacesView.tsx, FoldersView.tsx, SettingsView.tsx
     ├── PlacesList.tsx      Liste des lieux par pays et par ville
+    ├── ExploreView.tsx     Page Explorer : collections automatiques
     ├── GalleryTimeline.tsx Frise chronologique pour sauter d'un mois à l'autre
     ├── FilterChips.tsx     Filtres rapides au-dessus de la galerie
     ├── ItemContextMenu.tsx Menu du clic droit
     ├── GalleryPage.tsx     Page de galerie : filtres, actions de la vue, galerie
     ├── PlaceDialog.tsx     Choisir le lieu d'une photo
     ├── DuplicatesView.tsx  Page des doublons
+    ├── cleanup/            Onglet Ménage, fichiers illisibles, règles des dossiers
+    ├── activity/           Panneau Activité et courbes
     ├── organize/           Aperçu d'un rangement, avancée et rangements faits
     ├── CommandPalette.tsx  Palette de commandes (⌘K)
     ├── ShortcutsHelp.tsx   Aide des raccourcis (?)
     ├── StatusBar.tsx       Barre d'état
-    ├── settings/           Éléments des réglages, ordre des onglets, sauvegardes
+    ├── settings/           Éléments des réglages, ordre des onglets, analyse des photos, sauvegardes
     ├── viewer/             Visionneuse, bande de vignettes, diaporama, zoom, panneau d'infos, retouche
     └── ui/                 Boutons, fenêtres de dialogue, menus, notifications
 
@@ -306,7 +339,11 @@ src-tauri/                  Application Mac (Rust)
 ├── src/duplicates.rs       Copies exactes : dernière comparaison, dates et étiquettes reportées sur celle qu'on garde (testé)
 ├── src/organize.rs         Rangement en vrais dossiers : déplacements sans écrasement, journal, retour en arrière (testé)
 ├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
-├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur
+├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur (testé)
+├── src/analysis.rs         Analyse des photos en arrière-plan : quoi analyser, pause, échecs (testé)
+├── src/analysis_store.rs   Résultats de l'analyse (SQLite de macOS) : reprise, photos déplacées ou effacées (testé)
+├── src/analysis_search.rs  Recherche dans ces résultats, en mémoire (testée)
+├── src/vision.rs           Ce que macOS voit dans une image (Vision), et sa netteté (testé)
 ├── src/media_info.rs       Informations des photos (ImageIO) et des vidéos (boîtes MP4 / QuickTime), plusieurs cœurs (testé)
 ├── src/library.rs          Fichier de la bibliothèque : écriture sûre, copie quotidienne, reprise, export et import (testé)
 ├── src/menu.rs             Barre de menus en français

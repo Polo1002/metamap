@@ -52,6 +52,7 @@ interface ViewerProps {
   onCopySaved?: (written: WrittenFile, original: MediaItem) => void;
   /** Choisir ou corriger le lieu de l'élément affiché. */
   onEditPlace?: (item: MediaItem) => void;
+  onSearch: (query: string) => void;
 }
 
 export default function Viewer(props: ViewerProps) {
@@ -417,7 +418,7 @@ export default function Viewer(props: ViewerProps) {
 
       {showInfo && !slideshow && (
         <div className="absolute inset-y-0 right-0 z-10 animate-slide-in-right shadow-2xl xl:relative xl:animate-none xl:shadow-none">
-          <InfoPanel item={item} mapStyle={props.mapStyle} placeNames={props.placeNames} onClose={() => setShowInfo(false)} onEditPlace={props.inTrash ? undefined : props.onEditPlace} />
+          <InfoPanel item={item} mapStyle={props.mapStyle} placeNames={props.placeNames} onClose={() => setShowInfo(false)} onEditPlace={props.inTrash ? undefined : props.onEditPlace} onSearch={props.onSearch} />
         </div>
       )}
 

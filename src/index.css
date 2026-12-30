@@ -285,3 +285,10 @@ input[type="range"].range::-moz-range-thumb {
 .is-scrubbing * {
   user-select: none;
 }
+
+/* Messages à gauche du panneau Activité, pour ne pas couvrir la file d'attente. */
+@media (min-width: 900px) {
+  body:has([data-side-panel]) [data-toaster] {
+    right: 420px;
+  }
+}

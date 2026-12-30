@@ -1258,18 +1258,21 @@ mod tests {
             &dir,
             vec![
                 vec![
-                    step("DCIM/IMG_1.HEIC", "2024/2024-07-14 Lyon/IMG_1.HEIC"),
-                    step("DCIM/IMG_1.MOV", "2024/2024-07-14 Lyon/IMG_1.MOV"),
+                    step("DCIM/IMG_1.HEIC", "2024/2024-07/2024-07-14 Lyon/IMG_1.HEIC"),
+                    step("DCIM/IMG_1.MOV", "2024/2024-07/2024-07-14 Lyon/IMG_1.MOV"),
                 ],
-                vec![step("DCIM/IMG_2.JPG", "2024/2024-08/IMG_2.JPG")],
+                vec![step("DCIM/IMG_2.JPG", "2024/2024-07/IMG_2.JPG")],
             ],
         );
         assert_eq!(
             (outcome.moved.len(), outcome.problems.len(), outcome.stopped),
             (3, 0, None)
         );
-        assert_eq!(read(&root, "2024/2024-07-14 Lyon/IMG_1.MOV"), "vidéo");
-        assert_eq!(read(&root, "2024/2024-08/IMG_2.JPG"), "autre");
+        assert_eq!(
+            read(&root, "2024/2024-07/2024-07-14 Lyon/IMG_1.MOV"),
+            "vidéo"
+        );
+        assert_eq!(read(&root, "2024/2024-07/IMG_2.JPG"), "autre");
         // Le dossier vidé par le rangement est retiré.
         assert!(!root.join("DCIM").exists());
 

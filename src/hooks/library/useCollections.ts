@@ -56,6 +56,8 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     keepMarks(readStored('trashMarks', {}, validateMarks), new Set(readStored<string[]>('trash', [], isStringArray))),
   );
   const [hiddenList, setHiddenList] = usePersistentState('hidden', loadIdList('hidden'));
+  /** Éléments que l'onglet Ménage ne doit plus proposer. */
+  const [keptList, setKeptList] = usePersistentState('kept', loadIdList('kept'));
   const [albums, setAlbums] = usePersistentState<Album[]>('albums', () => readStored('albums', [], validateAlbums));
   const [manualPlaces, setManualPlaces] = usePersistentState<ManualPlaces>('manualPlaces', () => readStored('manualPlaces', {}, validateManualPlaces));
 
@@ -75,12 +77,14 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     return ids;
   }, [items, trashList, trashMarks]);
   const hidden = useMemo(() => new Set(hiddenList), [hiddenList]);
+  const kept = useMemo(() => new Set(keptList), [keptList]);
 
   // Valeurs courantes lues par les actions pour savoir ce qu'elles changent (et donc quoi annuler).
   const favoritesRef = useRef(favorites);
   const trashRef = useRef(trash);
   const marksRef = useRef(trashMarks);
   const hiddenRef = useRef(hiddenList);
+  const keptRef = useRef(keptList);
   const albumsRef = useRef(albums);
   const placesRef = useRef(manualPlaces);
   useEffect(() => {
@@ -88,9 +92,10 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     trashRef.current = trash;
     marksRef.current = trashMarks;
     hiddenRef.current = hiddenList;
+    keptRef.current = keptList;
     albumsRef.current = albums;
     placesRef.current = manualPlaces;
-  }, [favorites, trash, trashMarks, hiddenList, albums, manualPlaces]);
+  }, [favorites, trash, trashMarks, hiddenList, keptList, albums, manualPlaces]);
 
   /** Dossier renommé dans la bibliothèque : ses identifiants changent partout. */
   const renameIds = useCallback(
@@ -100,11 +105,12 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
       setTrashList(renameAll);
       setTrashMarks((previous) => renameMarks(previous, rename));
       setHiddenList(renameAll);
+      setKeptList(renameAll);
       setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: renameAll(album.mediaIds) })));
       setManualPlaces((previous) => renamePlaceIds(previous, rename));
       setFingerprints((previous) => renameFingerprints(previous, rename));
     },
-    [setAlbums, setFavoriteList, setFingerprints, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
+    [setAlbums, setFavoriteList, setFingerprints, setHiddenList, setKeptList, setManualPlaces, setTrashList, setTrashMarks],
   );
 
   /** Enregistre des empreintes, et oublie celles des fichiers qui ne sont plus rangés nulle part. */
@@ -146,11 +152,12 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
       setTrashMarks((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))));
       setFavoriteList(purge);
       setHiddenList(purge);
+      setKeptList(purge);
       setAlbums((previous) => previous.map((album) => ({ ...album, mediaIds: purge(album.mediaIds) })));
       setManualPlaces((previous) => withPlaces(previous, [...ids].map((id) => [id, null])));
       setFingerprints((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))));
     },
-    [setAlbums, setFavoriteList, setFingerprints, setHiddenList, setManualPlaces, setTrashList, setTrashMarks],
+    [setAlbums, setFavoriteList, setFingerprints, setHiddenList, setKeptList, setManualPlaces, setTrashList, setTrashMarks],
   );
 
   // -------------------------------------------------------------------------
@@ -222,6 +229,26 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     },
     [setAlbums, setFavoriteList, setManualPlaces, setTrashList, setTrashMarks],
   );
+
+  /** Onglet Ménage : ces éléments ne seront plus proposés. */
+  const keepItems = useCallback(
+    (ids: string[]) => {
+      setKeptList((previous) => union(previous, ids));
+      const entry = record(`${formatCount(ids.length, 'élément gardé', 'éléments gardés')} dans Ménage`, () => setKeptList((previous) => without(previous, ids)));
+      notifyRef.current({
+        tone: 'info',
+        title: `${formatCount(ids.length, 'élément ne sera plus proposé', 'éléments ne seront plus proposés')} dans Ménage`,
+        action: { label: 'Annuler', onClick: () => undoEntry(entry) },
+      });
+    },
+    [notifyRef, record, setKeptList, undoEntry],
+  );
+
+  const unkeepAll = useCallback(() => {
+    const before = keptRef.current;
+    setKeptList([]);
+    record('Éléments gardés proposés de nouveau dans Ménage', () => setKeptList(before));
+  }, [record, setKeptList]);
 
   /** Version web : on ne peut pas supprimer de fichier, on les masque pour de bon. */
   const hidePermanently = useCallback(
@@ -362,6 +389,9 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     favorites,
     trash,
     hidden,
+    kept,
+    keepItems,
+    unkeepAll,
     albums,
     manualPlaces,
     tracked,

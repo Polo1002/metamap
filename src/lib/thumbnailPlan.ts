@@ -1,4 +1,7 @@
+import type { PreparationItem } from '../platform/desktop';
 import type { MediaItem } from '../types';
+import { analysisRank } from './folderRules';
+import { isExcluded } from './paths';
 
 /**
  * Tailles des vignettes, et ordre dans lequel l'application Mac les prépare à l'avance.
@@ -24,9 +27,9 @@ export function nativeThumbnailSize(item: MediaItem): number {
 
 /**
  * Ordre de préparation : d'abord la vue affichée, dans son ordre, puis toute la bibliothèque de la
- * plus récente à la plus ancienne ; sans doublon.
+ * plus récente à la plus ancienne ; sans doublon. `roots` : dossiers racines à passer d'abord.
  */
-export function preparationOrder(library: readonly MediaItem[], first: readonly MediaItem[]): MediaItem[] {
+export function preparationOrder(library: readonly MediaItem[], first: readonly MediaItem[], roots: readonly string[] = []): MediaItem[] {
   const seen = new Set<string>();
   const order: MediaItem[] = [];
   const add = (item: MediaItem) => {
@@ -35,11 +38,22 @@ export function preparationOrder(library: readonly MediaItem[], first: readonly 
     order.push(item);
   };
   first.forEach(add);
-  [...library].sort((a, b) => b.date.getTime() - a.date.getTime()).forEach(add);
+  [...library].sort((a, b) => analysisRank(a.id, roots) - analysisRank(b.id, roots) || b.date.getTime() - a.date.getTime()).forEach(add);
   return order;
 }
 
-/** Application Mac : liste à préparer, [chemin, taille demandée] ; sans les fichiers sans chemin. */
-export function preparationList(library: readonly MediaItem[], first: readonly MediaItem[]): Array<[string, number]> {
-  return preparationOrder(library, first).flatMap((item): Array<[string, number]> => (item.file.path ? [[item.file.path, nativeThumbnailSize(item)]] : []));
+export interface PreparationScope {
+  videos: boolean;
+  /** Dossiers que l'analyse ne regarde pas ; leurs vignettes sont préparées quand même. */
+  unanalysed: readonly string[];
+  /** Dossiers racines à passer d'abord. */
+  order: readonly string[];
+}
+
+/** Application Mac : liste à préparer, sans les fichiers sans chemin. */
+export function preparationList(library: readonly MediaItem[], first: readonly MediaItem[], { videos, unanalysed, order }: PreparationScope): PreparationItem[] {
+  return preparationOrder(library, first, order).flatMap((item): PreparationItem[] => {
+    const { path, size, lastModified } = item.file;
+    return path ? [[path, nativeThumbnailSize(item), size, lastModified, (videos || item.kind === 'image') && !isExcluded(item.id, unanalysed)]] : [];
+  });
 }

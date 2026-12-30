@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ToastInput } from '../components/ui/Toaster';
+import { endActivity, reportActivity } from '../lib/activity';
 import { planCopy } from '../lib/copyGroups';
-import { formatBytes, formatCount } from '../lib/format';
+import { formatBytes, formatCount, formatNumber } from '../lib/format';
 import { basename, dirname } from '../lib/paths';
 import { cancelCopy, copyFiles, folderNames, isDesktopApp, onCopyProgress, pickDestination, revealInFinder, type CopyProblem, type CopyReport } from '../platform/desktop';
 import type { MediaItem } from '../types';
@@ -64,15 +65,28 @@ export function describeCopy(report: CopyReport, companions: ReadonlySet<string>
   };
 }
 
+const ACTIVITY = 'copie';
+
 export function useCopy(notify: (toast: ToastInput) => void) {
   const [status, setStatus] = useState<CopyStatus | null>(null);
   const busyRef = useRef(false);
+  const folderRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isDesktopApp) return;
-    return onCopyProgress(({ files, totalFiles, bytes, totalBytes }) =>
-      setStatus((current) => current && { ...current, files, totalFiles, part: totalBytes > 0 ? bytes / totalBytes : 0 }),
-    );
+    return onCopyProgress(({ files, totalFiles, bytes, totalBytes }) => {
+      setStatus((current) => current && { ...current, files, totalFiles, part: totalBytes > 0 ? bytes / totalBytes : 0 });
+      if (!folderRef.current) return;
+      reportActivity(ACTIVITY, {
+        kind: 'copy',
+        title: `Copie dans « ${folderRef.current} »`,
+        unit: ['Mo', 'Mo'],
+        done: bytes / 1_000_000,
+        total: totalBytes / 1_000_000,
+        facts: [['Fichiers', `${formatNumber(files, 0)} sur ${formatNumber(totalFiles, 0)}`]],
+        stop: () => void cancelCopy(),
+      });
+    });
   }, []);
 
   /** Demande le dossier d'arrivée puis copie. `onStart` : l'utilisateur a choisi, la copie commence. */
@@ -89,11 +103,13 @@ export function useCopy(notify: (toast: ToastInput) => void) {
         if (!destination) return;
         const folder = basename(destination) || destination;
         setStatus({ folder, files: 0, totalFiles: paths.length, part: 0 });
+        folderRef.current = folder;
         onStart();
         const dirs = [...new Set(paths.map(dirname))];
         const names = await folderNames(dirs);
         const plan = planCopy(paths, new Map(dirs.map((dir, index) => [dir, names[index] ?? []])));
         const report = await copyFiles(plan.groups, destination);
+        endActivity(ACTIVITY, report.stopped ? 'stopped' : 'finished');
         for (const { path, problem, message } of report.problems) console.warn(`Non copié (${problem}) : ${path}`, message);
         notify({
           ...describeCopy(report, plan.companions, folder),
@@ -103,6 +119,9 @@ export function useCopy(notify: (toast: ToastInput) => void) {
         console.error(error);
         notify({ tone: 'error', title: 'La copie a échoué', description: 'Vérifiez que le disque d’arrivée est branché et que vous pouvez y écrire.' });
       } finally {
+        // Copie échouée : elle ne reste pas affichée comme en cours.
+        endActivity(ACTIVITY, 'stopped');
+        folderRef.current = null;
         busyRef.current = false;
         setStatus(null);
       }

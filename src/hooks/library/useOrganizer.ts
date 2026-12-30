@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { ToastInput } from '../../components/ui/Toaster';
+import { endActivity, reportActivity } from '../../lib/activity';
 import { formatCount } from '../../lib/format';
 import { dirOfPath, pathOfDir, type LinkedFolder } from '../../lib/linkedFolders';
 import type { OrganizePlan } from '../../lib/organize/plan';
@@ -19,12 +20,14 @@ export interface OrganizeStatus {
   total: number;
 }
 
+const ACTIVITY = 'rangement';
+
 interface OrganizerOptions {
   notifyRef: RefObject<(toast: ToastInput) => void>;
   foldersRef: RefObject<LinkedFolder[]>;
   record: RecordUndo;
   undoEntry: (entry: UndoEntry) => boolean;
-  runExclusive: <T>(work: () => Promise<T>) => Promise<T>;
+  runExclusive: <T>(label: string, work: () => Promise<T>) => Promise<T>;
   /** Vrai une fois la bibliothèque enregistrée avec les nouveaux chemins. */
   followMoves: (dir: string, path: string, moved: OrganizeOutcome['moved']) => Promise<boolean>;
 }
@@ -35,6 +38,8 @@ export function useOrganizer({ notifyRef, foldersRef, record, undoEntry, runExcl
   const [status, setStatus] = useState<OrganizeStatus | null>(null);
   const [history, setHistory] = useState<OrganizeEntry[]>([]);
   const busyRef = useRef(false);
+  /** Travail en cours, pour le panneau Activité. */
+  const titleRef = useRef<string | null>(null);
 
   const refreshHistory = useCallback(async () => {
     if (!isDesktopApp) return;
@@ -44,7 +49,10 @@ export function useOrganizer({ notifyRef, foldersRef, record, undoEntry, runExcl
   useEffect(() => {
     if (!isDesktopApp) return;
     void organizeHistory().then(setHistory, () => undefined);
-    return onOrganizeProgress(({ done, total }) => setStatus((current) => current && { ...current, done, total }));
+    return onOrganizeProgress(({ done, total }) => {
+      setStatus((current) => current && { ...current, done, total });
+      if (titleRef.current) reportActivity(ACTIVITY, { kind: 'organize', title: titleRef.current, unit: ['fichier', 'fichiers'], done, total, stop: () => void cancelOrganize() });
+    });
   }, []);
 
   /** Un seul rangement à la fois ; aucune relecture de dossier pendant ce temps. */
@@ -54,8 +62,11 @@ export function useOrganizer({ notifyRef, foldersRef, record, undoEntry, runExcl
       busyRef.current = true;
       setStatus(start);
       try {
-        return await runExclusive(async () => {
+        const title = start.kind === 'undo' ? `Retour en place dans « ${start.folder} »` : `Rangement de « ${start.folder} »`;
+        return await runExclusive(title, async () => {
+          titleRef.current = title;
           const outcome = await work();
+          endActivity(ACTIVITY, outcome.stopped ? 'stopped' : 'finished');
           for (const { path: file, message } of outcome.problems) console.warn(`Resté en place : ${file}`, message);
           const saved = await followMoves(dir, path, outcome.moved);
           // Disque débranché en route : on ne sait pas où sont tous les fichiers. Leur place sera relue
@@ -72,6 +83,8 @@ export function useOrganizer({ notifyRef, foldersRef, record, undoEntry, runExcl
         });
         return null;
       } finally {
+        endActivity(ACTIVITY, 'stopped');
+        titleRef.current = null;
         busyRef.current = false;
         setStatus(null);
         await refreshHistory();
