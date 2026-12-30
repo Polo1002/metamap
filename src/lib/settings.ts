@@ -1,4 +1,5 @@
-import type { CoreViewId, MapStyle, NavItemConfig, NavSection, Settings, SortOption, ThemeMode } from '../types';
+import type { CoreViewId, MapStyle, NavItemConfig, NavSection, PlaceLayout, Settings, SortOption, ThemeMode } from '../types';
+import { NAV_SECTIONS } from './navOrder';
 import { readStored } from './storage';
 
 export const NAV_LABELS: Record<CoreViewId, string> = {
@@ -55,6 +56,7 @@ const DEFAULT_TILE_SIZE = 2;
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'auto',
   mapStyle: 'fr',
+  placeLayout: 'side',
   placeNames: true,
   badges: { quality: true, location: true, metadata: true, always: false },
   sort: 'date-desc',
@@ -67,7 +69,7 @@ export const clampTileSize = (index: number) => Math.min(Math.max(Math.round(ind
 
 const THEMES: ThemeMode[] = ['auto', 'light', 'dark'];
 const MAP_STYLES: MapStyle[] = ['fr', 'osm'];
-const SECTIONS: NavSection[] = ['main', 'collections', 'bottom'];
+const PLACE_LAYOUTS: PlaceLayout[] = ['side', 'full'];
 const VIEW_IDS = new Set<string>(Object.keys(NAV_LABELS));
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -93,7 +95,7 @@ export function normalizeNav(value: unknown): NavItemConfig[] {
     seen.add(id);
     result.push({
       id,
-      section: pick(entry.section, SECTIONS, fallback.section),
+      section: pick(entry.section, NAV_SECTIONS, fallback.section),
       visible: LOCKED_VIEWS.has(id) ? true : bool(entry.visible, true),
     });
   }
@@ -107,6 +109,7 @@ export function normalizeSettings(value: unknown): Settings {
   return {
     theme: pick(value.theme, THEMES, DEFAULT_SETTINGS.theme),
     mapStyle: pick(value.mapStyle, MAP_STYLES, DEFAULT_SETTINGS.mapStyle),
+    placeLayout: pick(value.placeLayout, PLACE_LAYOUTS, DEFAULT_SETTINGS.placeLayout),
     placeNames: bool(value.placeNames, DEFAULT_SETTINGS.placeNames),
     badges: {
       quality: bool(badges.quality, true),

@@ -1,9 +1,11 @@
 import { ArrowDownUp, CheckSquare, FolderPlus, Menu as MenuIcon, Search, X } from 'lucide-react';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import type { CopyStatus } from '../hooks/useCopy';
 import type { ImportStatus, SortOption } from '../types';
 import { formatNumber } from '../lib/format';
+import { formatRemaining } from '../lib/readingPace';
 import { SORT_LABELS } from '../lib/settings';
-import { isTyping } from '../lib/utils';
+import { cn, isTyping } from '../lib/utils';
 import { Button, IconButton } from './ui/Button';
 
 interface FolderPickerProps {
@@ -33,24 +35,48 @@ export function FolderPicker({ onFiles, inputRef }: FolderPickerProps) {
   );
 }
 
-export function ImportProgress({ status, onCancel }: { status: ImportStatus; onCancel: () => void }) {
-  const percent = status.total > 0 ? (status.current / status.total) * 100 : 0;
+interface TaskProgressProps {
+  title: string;
+  detail: string;
+  /** De 0 à 1 ; null tant que la quantité de travail n'est pas connue. */
+  part: number | null;
+  cancelLabel: string;
+  onCancel: () => void;
+}
+
+/** Travail long en cours : lecture d'un dossier, copie. */
+function TaskProgress({ title, detail, part, cancelLabel, onCancel }: TaskProgressProps) {
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-lg border border-line bg-surface py-1 pr-1 pl-3" role="status">
       <div className="min-w-0">
-        <p className="truncate text-sm leading-tight font-medium text-ink">Lecture de « {status.folder} »</p>
-        <p className="text-[13px] leading-tight text-muted tabular-nums">
-          {formatNumber(status.current, 0)} sur {formatNumber(status.total, 0)}
-          {status.queued > 0 && `, ${status.queued} en attente`}
-        </p>
+        <p className="truncate text-sm leading-tight font-medium text-ink">{title}</p>
+        <p className="text-[13px] leading-tight text-muted tabular-nums">{detail}</p>
       </div>
-      <div className="hidden h-1.5 w-28 overflow-hidden rounded-full bg-surface-3 sm:block" aria-hidden>
-        <div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${percent}%` }} />
+      <div className={cn('hidden h-1.5 w-28 overflow-hidden rounded-full bg-surface-3 lg:block', part === null && 'animate-pulse')} aria-hidden>
+        <div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${(part ?? 0) * 100}%` }} />
       </div>
-      <IconButton label="Annuler l'import" onClick={onCancel} className="size-8">
+      <IconButton label={cancelLabel} onClick={onCancel} className="size-8">
         <X />
       </IconButton>
     </div>
+  );
+}
+
+function ImportProgress({ status, onCancel }: { status: ImportStatus; onCancel: () => void }) {
+  const known = status.total > 0;
+  const detail = [
+    known ? `${formatNumber(status.current, 0)} sur ${formatNumber(status.total, 0)}` : 'Recherche des photos et vidéos…',
+    status.remaining !== undefined && `encore ${formatRemaining(status.remaining)}`,
+    status.queued > 0 && `${status.queued} en attente`,
+  ];
+  return (
+    <TaskProgress
+      title={`Lecture de « ${status.folder} »`}
+      detail={detail.filter(Boolean).join(', ')}
+      part={known ? status.current / status.total : null}
+      cancelLabel="Arrêter la lecture"
+      onCancel={onCancel}
+    />
   );
 }
 
@@ -68,6 +94,8 @@ interface TopBarProps {
   onOpenMenu: () => void;
   importStatus: ImportStatus | null;
   onCancelImport: () => void;
+  copyStatus: CopyStatus | null;
+  onCancelCopy: () => void;
 }
 
 /** Identifiant du champ de recherche : la palette de commandes y place le curseur. */
@@ -128,6 +156,15 @@ export default function TopBar(props: TopBarProps) {
       )}
 
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {props.copyStatus && (
+          <TaskProgress
+            title={`Copie dans « ${props.copyStatus.folder} »`}
+            detail={`${formatNumber(props.copyStatus.files, 0)} sur ${formatNumber(props.copyStatus.totalFiles, 0)}`}
+            part={props.copyStatus.part}
+            cancelLabel="Arrêter la copie"
+            onCancel={props.onCancelCopy}
+          />
+        )}
         {props.importStatus && <ImportProgress status={props.importStatus} onCancel={props.onCancelImport} />}
 
         {props.showSort && (
@@ -155,7 +192,7 @@ export default function TopBar(props: TopBarProps) {
         )}
 
         <Button variant="primary" icon={<FolderPlus className="size-[18px]" />} onClick={props.onAddFolder} title="Ajouter un dossier">
-          <span className={props.importStatus ? 'hidden' : 'max-sm:hidden'}>Ajouter un dossier</span>
+          <span className={props.importStatus || props.copyStatus ? 'hidden' : 'max-sm:hidden'}>Ajouter un dossier</span>
         </Button>
       </div>
     </div>

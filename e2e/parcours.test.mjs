@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync, copyFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -93,10 +93,20 @@ function writeDataUrl(path, dataUrl, date) {
   utimesSync(path, date, date);
 }
 
+/** Légende d'un logiciel de photo, à côté d'une information propre à l'image d'origine. */
+function withXmp(dataUrl) {
+  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" GCamera:MicroVideo="1"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">Vue sur la Saône</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>`;
+  const jpeg = Buffer.from(dataUrl.split(',')[1], 'base64');
+  const data = Buffer.from(`http://ns.adobe.com/xap/1.0/\0${xmp}`);
+  const segment = Buffer.concat([Buffer.from([0xff, 0xe1, (data.length + 2) >> 8, (data.length + 2) & 255]), data]);
+  return `data:image/jpeg;base64,${Buffer.concat([jpeg.subarray(0, 2), segment, jpeg.subarray(2)]).toString('base64')}`;
+}
+
 async function makeLibrary(page, folder) {
   for (const photo of PHOTOS) {
     const jpeg = await drawImage(page, { color: photo.color, label: photo.path.split('/').pop(), type: 'image/jpeg' });
-    writeDataUrl(join(folder, photo.path), piexif.insert(exifFor(photo), jpeg), exifDate(photo.date));
+    const complete = piexif.insert(exifFor(photo), jpeg);
+    writeDataUrl(join(folder, photo.path), photo.path.endsWith('IMG_0003.jpg') ? withXmp(complete) : complete, exifDate(photo.date));
   }
   const png = await drawImage(page, { color: '#4a5568', label: 'Capture', type: 'image/png' });
   writeDataUrl(join(folder, SCREENSHOT), png, new Date('2024-03-01T10:00:00'));
@@ -223,6 +233,39 @@ test('parcours de la version web', async (t) => {
     assert.match(await navButton('Lyon 2024').textContent(), /1$/);
   });
 
+  await t.test('un favori suit sa photo renommée dans un autre dossier', async () => {
+    await page.waitForFunction(() => (localStorage.getItem('metamap_fingerprints') ?? '').includes('IMG_0002.jpg'));
+    renameSync(join(folder, '2024-07 Lyon/IMG_0002.jpg'), join(folder, '2023-12 Paris/Fourvière.jpg'));
+    await page.locator('input[type=file][webkitdirectory]').setInputFiles(folder);
+    await toast('1 fichier déplacé retrouvé').waitFor();
+    const saved = await page.evaluate(() => [localStorage.getItem('metamap_favorites'), localStorage.getItem('metamap_albums')].join());
+    assert.ok(!saved.includes('IMG_0002.jpg'), saved);
+    assert.match(await navButton('Favoris').textContent(), /1$/);
+    assert.match(await navButton('Lyon 2024').textContent(), /1$/);
+  });
+
+  await t.test('une copie retouchée garde la date, le lieu et la légende', async () => {
+    await page.locator('[data-id$="IMG_0003.jpg"]').click();
+    await page.getByRole('button', { name: 'Retoucher une copie' }).click();
+    const editor = page.getByRole('dialog', { name: 'Retouche de IMG_0003.jpg' });
+    await editor.getByRole('button', { name: 'Carré' }).click();
+    const save = editor.getByRole('button', { name: 'Télécharger la copie' });
+    await page.waitForFunction((button) => !button.disabled, await save.elementHandle());
+    await page.waitForTimeout(300);
+    const [download] = await Promise.all([page.waitForEvent('download'), save.click()]);
+    const path = join(dirname(folder), 'retouche.jpg');
+    await download.saveAs(path);
+    const copy = readFileSync(path, 'latin1');
+    const exif = piexif.load(copy);
+    assert.equal(exif.Exif[piexif.ExifIFD.DateTimeOriginal], '2024:07:14 10:40:00');
+    assert.equal(exif['0th'][piexif.ImageIFD.Model], 'iPhone 13 Pro');
+    assert.deepEqual(exif.GPS, piexif.load(exifFor(PHOTOS[2])).GPS);
+    assert.ok(copy.includes('Vue sur la Sa'), 'la légende est gardée');
+    assert.ok(!copy.includes('MicroVideo'), 'ce qui décrit l’ancienne image est retiré');
+    await page.keyboard.press('Escape');
+    await page.locator('[data-viewer]').waitFor({ state: 'detached' });
+  });
+
   await t.test('trouve la copie exacte et la met à la corbeille', async () => {
     await navButton('Doublons').click();
     await page.getByText('1 groupe de doublons', { exact: false }).waitFor({ timeout: 30_000 });
@@ -256,6 +299,98 @@ test('parcours de la version web', async (t) => {
     assert.equal(lines.length, 3);
     assert.ok(lines[0].startsWith('\uFEFFNom;Dossier;'), JSON.stringify(lines[0].slice(0, 30)));
     assert.match(lines.slice(1).join('\n'), /IMG_0003\.jpg;Bibliotheque\/2024-07 Lyon;.*Apple iPhone 13 Pro.*45,764/);
+  });
+
+  await t.test('affiche les photos d’un lieu en grand, puis revient à la carte', async () => {
+    await page.keyboard.press('Escape');
+    await navButton('Lieux').click();
+    // La photo remplit son cadre sans en dépasser, malgré la feuille de style de Leaflet.
+    await page.waitForFunction(() => document.querySelectorAll('.photo-pin__frame img[src]').length === 2);
+    const pins = await page.evaluate(() =>
+      [...document.querySelectorAll('.photo-pin__frame')].map((frame) => {
+        const image = frame.querySelector('img');
+        return [image.offsetWidth - frame.clientWidth, image.offsetHeight - frame.clientHeight];
+      }),
+    );
+    assert.deepEqual(pins, [
+      [0, 0],
+      [0, 0],
+    ]);
+
+    await page.locator('.photo-pin', { hasText: '4' }).click();
+    const place = page.getByRole('complementary', { name: 'Photos de ce lieu' });
+    await place.getByRole('heading', { name: 'Lyon, France' }).waitFor();
+    const side = (await place.boundingBox()).width;
+    await place.getByRole('button', { name: 'Afficher en grand' }).click();
+    await place.getByRole('heading', { name: 'Juillet 2024' }).waitFor();
+    const { width } = await place.boundingBox();
+    assert.ok(width > 2 * side, `${width} px en grand, ${side} px à côté de la carte`);
+    assert.equal(await place.locator('[data-id]').count(), 4);
+    await capture('05-lieu');
+
+    // Échap ferme d'abord la photo, puis le lieu ; l'épingle suivante s'ouvre directement en grand.
+    await place.locator('[data-id]').first().click();
+    await page.locator('[data-viewer]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('[data-viewer]').waitFor({ state: 'detached' });
+    assert.equal(await place.count(), 1);
+    await page.keyboard.press('Escape');
+    await place.waitFor({ state: 'detached' });
+    await page.locator('.photo-pin', { hasText: '2' }).click();
+    await place.getByRole('heading', { name: 'Décembre 2023' }).waitFor();
+  });
+
+  await t.test('range les onglets en les faisant glisser, ou au clavier', async () => {
+    await navButton('Réglages').click();
+    const tabs = page.getByRole('list', { name: 'Onglets de la barre latérale' });
+    const row = (id) => tabs.locator(`[data-nav="${id}"]`);
+    const middle = async (id) => {
+      const box = await row(id).boundingBox();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    const sidebar = () => page.locator('aside[aria-label="Navigation"] nav button').allInnerTexts();
+    const firstTabs = async () => (await sidebar()).slice(0, 4).map((text) => text.split('\n')[0].trim());
+
+    await row('favorites').evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const [x, from] = await middle('favorites');
+    const [, to] = await middle('places');
+    await page.mouse.move(x, from);
+    await page.mouse.down();
+    await page.mouse.move(x, to - 4, { steps: 8 });
+    await capture('06-onglets');
+    await page.mouse.up();
+    // Passé de Collections à Bibliothèque, juste avant Lieux.
+    assert.deepEqual(await firstTabs(), ['Photos et vidéos', 'Favoris', 'Lieux', 'Dossiers']);
+
+    await page.getByRole('button', { name: 'Déplacer Favoris' }).focus();
+    await page.keyboard.press('ArrowDown');
+    assert.deepEqual(await firstTabs(), ['Photos et vidéos', 'Lieux', 'Favoris', 'Dossiers']);
+    await page.getByRole('button', { name: 'Rétablir l’ordre par défaut' }).click();
+    assert.deepEqual(await firstTabs(), ['Photos et vidéos', 'Lieux', 'Dossiers', 'Favoris']);
+  });
+
+  await t.test('la frise chronologique remplace l’ascenseur de la fenêtre', async () => {
+    // Assez de photos, sur assez de mois, pour que la frise apparaisse.
+    const many = join(dirname(folder), 'Frise');
+    mkdirSync(many);
+    for (let i = 0; i < 130; i++) {
+      const path = join(many, `IMG_${1000 + i}.png`);
+      copyFileSync(join(folder, SCREENSHOT), path);
+      const date = new Date(2024, i % 5, 1 + (i % 28), 12);
+      utimesSync(path, date, date);
+    }
+    const other = await (await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: 'fr-FR' })).newPage();
+    other.on('pageerror', (error) => pageErrors.push(error.message));
+    await other.goto(URL);
+    await other.locator('input[type=file][webkitdirectory]').setInputFiles(many);
+    await other.getByRole('slider', { name: 'Frise chronologique' }).waitFor({ timeout: 30_000 });
+    const hidden = () => other.evaluate(() => document.documentElement.classList.contains('has-timeline'));
+    assert.equal(await hidden(), true);
+    await other.locator('aside[aria-label="Navigation"] button', { hasText: 'Réglages' }).click();
+    assert.equal(await hidden(), false);
+    // Pas d'effet élastique en bout de page, sur aucune des deux.
+    assert.equal(await other.evaluate(() => getComputedStyle(document.documentElement).overscrollBehaviorY), 'none');
+    await other.context().close();
   });
 
   await t.test('aucune erreur dans la page', () => {

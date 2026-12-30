@@ -42,6 +42,21 @@ function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
     return () => clearTimeout(timer);
   }, [paused, toast.id, toast.action, toast.persistent, onDismiss]);
 
+  const action = toast.action && (
+    <button
+      type="button"
+      onClick={() => {
+        toast.action?.onClick();
+        onDismiss(toast.id);
+      }}
+      className="shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-accent hover:bg-accent-soft"
+    >
+      {toast.action.label}
+    </button>
+  );
+  // À côté du texte, un long bouton le réduirait à une colonne étroite.
+  const below = toast.description !== undefined && (toast.action?.label.length ?? 0) > 12;
+
   return (
     <div
       role={toast.tone === 'error' ? 'alert' : 'status'}
@@ -61,19 +76,9 @@ function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
       <div className="min-w-0 flex-1">
         <p className="font-medium leading-snug text-ink">{toast.title}</p>
         {toast.description && <p className="mt-0.5 text-sm leading-snug text-muted">{toast.description}</p>}
+        {below && <div className="mt-1.5 -ml-2">{action}</div>}
       </div>
-      {toast.action && (
-        <button
-          type="button"
-          onClick={() => {
-            toast.action?.onClick();
-            onDismiss(toast.id);
-          }}
-          className="shrink-0 rounded-md px-2 py-1 text-sm font-semibold text-accent hover:bg-accent-soft"
-        >
-          {toast.action.label}
-        </button>
-      )}
+      {!below && action}
       <button
         type="button"
         aria-label="Fermer la notification"

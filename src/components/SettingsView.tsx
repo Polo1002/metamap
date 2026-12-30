@@ -1,19 +1,21 @@
-import { ChevronDown, ChevronUp, Monitor, Moon, Sun } from 'lucide-react';
+import { MapPinOff, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { MapStyle, NavItemConfig, NavSection, Settings, ThemeMode } from '../types';
+import type { MapStyle, PlaceLayout, Settings, ThemeMode } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
 import { HELP_LINKS } from '../lib/helpLinks';
 import { usePreparationStatus } from '../hooks/useThumbnailPreparation';
 import { clearStore, storeAvailable, storeSummary } from '../lib/thumbnailStore';
 import { clearThumbnailCache, isDesktopApp, openInBrowser, thumbnailCacheSize } from '../platform/desktop';
 import { TILE_LAYERS } from '../lib/mapTiles';
-import { DEFAULT_SETTINGS, LOCKED_VIEWS, NAV_LABELS, NAV_SECTION_LABELS } from '../lib/settings';
-import { cn } from '../lib/utils';
-import { NAV_ICONS } from './Sidebar';
-import { Button, IconButton } from './ui/Button';
+import { sameNav } from '../lib/navOrder';
+import { DEFAULT_SETTINGS } from '../lib/settings';
+import { Badge } from './Gallery';
+import { Button } from './ui/Button';
+import { Segmented } from './ui/Segmented';
 import { Switch } from './ui/Switch';
 import { BackupSettings } from './settings/BackupSettings';
-import { Section, selectClass, SettingRow } from './settings/parts';
+import { NavOrder } from './settings/NavOrder';
+import { Section, SettingRow } from './settings/parts';
 
 interface SettingsViewProps {
   settings: Settings;
@@ -28,6 +30,13 @@ const THEMES: Array<{ value: ThemeMode; label: string; icon: ReactNode }> = [
   { value: 'auto', label: 'Système', icon: <Monitor className="size-4" /> },
   { value: 'light', label: 'Clair', icon: <Sun className="size-4" /> },
   { value: 'dark', label: 'Sombre', icon: <Moon className="size-4" /> },
+];
+
+const MAP_STYLES = (Object.keys(TILE_LAYERS) as MapStyle[]).map((value) => ({ value, label: TILE_LAYERS[value].label }));
+
+const PLACE_LAYOUTS: Array<{ value: PlaceLayout; label: string }> = [
+  { value: 'side', label: 'À côté de la carte' },
+  { value: 'full', label: 'En grand' },
 ];
 
 /** Application Mac : place occupée par les vignettes gardées sur le disque. */
@@ -135,39 +144,10 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setBadge = (key: keyof Settings['badges'], value: boolean) => set({ badges: { ...settings.badges, [key]: value } });
 
-  const updateNav = (index: number, patch: Partial<NavItemConfig>) => set({ nav: settings.nav.map((item, i) => (i === index ? { ...item, ...patch } : item)) });
-  const moveNav = (index: number, delta: number) => {
-    const target = index + delta;
-    if (target < 0 || target >= settings.nav.length) return;
-    const nav = [...settings.nav];
-    [nav[index], nav[target]] = [nav[target], nav[index]];
-    set({ nav });
-  };
-
   return (
     <div className="mx-auto max-w-4xl px-4 pt-2 pb-20 sm:px-6">
       <Section title="Apparence">
-        <div className="flex items-center justify-between gap-6 py-2.5">
-          <p>Thème</p>
-          <div role="radiogroup" aria-label="Thème" className="inline-flex rounded-lg border border-line bg-surface-2 p-0.5">
-            {THEMES.map((theme) => (
-              <button
-                key={theme.value}
-                type="button"
-                role="radio"
-                aria-checked={settings.theme === theme.value}
-                onClick={() => set({ theme: theme.value })}
-                className={cn(
-                  'inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm transition-colors',
-                  settings.theme === theme.value ? 'bg-surface font-medium text-ink shadow-sm' : 'text-muted hover:text-ink',
-                )}
-              >
-                {theme.icon}
-                {theme.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <SettingRow label="Thème" control={<Segmented label="Thème" value={settings.theme} options={THEMES} onChange={(theme) => set({ theme })} />} />
       </Section>
 
       <Section title="Vignettes" description="Pictogrammes affichés sur les photos pour repérer d’un coup d’œil les fichiers incomplets.">
@@ -178,16 +158,34 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
         />
         <SettingRow
           label="Résolution"
+          example={
+            <>
+              <Badge title="Résolution 8K">8K</Badge>
+              <Badge title="Résolution inférieure à la 4K" struck>
+                4K
+              </Badge>
+            </>
+          }
           hint="« 8K » pour les très grandes images, « 4K » barré sous 3 500 px."
           control={<Switch label="Afficher la résolution" checked={settings.badges.quality} onChange={(value) => setBadge('quality', value)} />}
         />
         <SettingRow
           label="Lieu manquant"
+          example={
+            <Badge title="Pas de coordonnées GPS">
+              <MapPinOff />
+            </Badge>
+          }
           hint="Quand le fichier n’a pas de coordonnées GPS."
           control={<Switch label="Signaler les lieux manquants" checked={settings.badges.location} onChange={(value) => setBadge('location', value)} />}
         />
         <SettingRow
           label="Peu de métadonnées"
+          example={
+            <Badge title="Peu de métadonnées" struck>
+              M
+            </Badge>
+          }
           hint="« M » barré sous 10 champs, souvent le signe d’une image retouchée ou exportée."
           control={<Switch label="Signaler les métadonnées pauvres" checked={settings.badges.metadata} onChange={(value) => setBadge('metadata', value)} />}
         />
@@ -196,15 +194,13 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
       <Section title="Carte" description="Les fonds de carte et les noms de lieux viennent d’OpenStreetMap ; vos photos, elles, ne quittent pas l’ordinateur.">
         <SettingRow
           label="Fond de carte"
-          control={
-            <select value={settings.mapStyle} onChange={(event) => set({ mapStyle: event.target.value as MapStyle })} aria-label="Fond de carte" className={selectClass}>
-              {(Object.keys(TILE_LAYERS) as MapStyle[]).map((style) => (
-                <option key={style} value={style}>
-                  {TILE_LAYERS[style].label}
-                </option>
-              ))}
-            </select>
-          }
+          hint="OpenStreetMap, avec les noms en français ou dans la langue du pays."
+          control={<Segmented label="Fond de carte" value={settings.mapStyle} options={MAP_STYLES} onChange={(mapStyle) => set({ mapStyle })} />}
+        />
+        <SettingRow
+          label="Photos d’un lieu"
+          hint="Quand vous cliquez sur une épingle de la carte ou sur une ville de la liste."
+          control={<Segmented label="Photos d’un lieu" value={settings.placeLayout} options={PLACE_LAYOUTS} onChange={(placeLayout) => set({ placeLayout })} />}
         />
         <SettingRow
           label="Nommer les lieux"
@@ -213,47 +209,17 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
         />
       </Section>
 
-      <Section title="Navigation" description="Ordre, visibilité et rubrique des entrées de la barre latérale.">
-        <ul className="flex flex-col gap-1">
-          {settings.nav.map((item, index) => {
-            const Icon = NAV_ICONS[item.id];
-            const locked = LOCKED_VIEWS.has(item.id);
-            return (
-              <li key={item.id} className="flex items-center gap-2 rounded-lg py-1.5 pr-1 pl-2 hover:bg-surface-2">
-                <div className="flex flex-col">
-                  <IconButton label={`Monter ${NAV_LABELS[item.id]}`} className="size-5 [&_svg]:size-4" disabled={index === 0} onClick={() => moveNav(index, -1)}>
-                    <ChevronUp />
-                  </IconButton>
-                  <IconButton label={`Descendre ${NAV_LABELS[item.id]}`} className="size-5 [&_svg]:size-4" disabled={index === settings.nav.length - 1} onClick={() => moveNav(index, 1)}>
-                    <ChevronDown />
-                  </IconButton>
-                </div>
-                <Icon className="size-[18px] shrink-0 text-faint" />
-                <span className={cn('min-w-0 flex-1 truncate', !item.visible && 'text-faint')}>{NAV_LABELS[item.id]}</span>
-                <select
-                  value={item.section}
-                  onChange={(event) => updateNav(index, { section: event.target.value as NavSection })}
-                  aria-label={`Rubrique de ${NAV_LABELS[item.id]}`}
-                  className={cn(selectClass, 'h-8 text-sm')}
-                >
-                  {(Object.keys(NAV_SECTION_LABELS) as NavSection[]).map((section) => (
-                    <option key={section} value={section}>
-                      {NAV_SECTION_LABELS[section]}
-                    </option>
-                  ))}
-                </select>
-                <Switch
-                  label={item.visible ? `Masquer ${NAV_LABELS[item.id]}` : `Afficher ${NAV_LABELS[item.id]}`}
-                  checked={item.visible}
-                  disabled={locked}
-                  onChange={(visible) => updateNav(index, { visible })}
-                />
-              </li>
-            );
-          })}
-        </ul>
-        <div className="mt-2">
-          <Button size="sm" variant="ghost" onClick={() => set({ nav: DEFAULT_SETTINGS.nav })}>
+      <Section title="Barre latérale" description="Glissez un onglet pour le changer de place ou de rubrique ; éteignez-le pour le masquer.">
+        <NavOrder nav={settings.nav} onChange={(nav) => set({ nav })} />
+        <div className="py-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="-ml-2 px-2 text-muted"
+            icon={<RotateCcw className="size-4" />}
+            disabled={sameNav(settings.nav, DEFAULT_SETTINGS.nav)}
+            onClick={() => set({ nav: DEFAULT_SETTINGS.nav })}
+          >
             Rétablir l’ordre par défaut
           </Button>
         </div>

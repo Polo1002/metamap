@@ -3,9 +3,10 @@ import { buildCsv, csvFileName } from '../lib/exportCsv';
 import { formatCount } from '../lib/format';
 import { loadCityIndex } from '../lib/places';
 import { downloadBlob, downloadFiles } from '../lib/utils';
-import { copyFilesToFolder, isDesktopApp, revealInFinder, saveTextFile, type TrashProblem } from '../platform/desktop';
+import { isDesktopApp, revealInFinder, saveTextFile, type TrashProblem } from '../platform/desktop';
 import type { useDialogs } from '../components/ui/Dialog';
 import type { ToastInput } from '../components/ui/Toaster';
+import { useCopy } from './useCopy';
 import type { Library } from './useLibrary';
 
 /** Pourquoi des fichiers sont restés en place au lieu d'aller dans la Corbeille du Mac. */
@@ -38,6 +39,7 @@ interface ItemActionsOptions {
 export function useItemActions({ library, itemsById, currentAlbum, trashed, notify, dialogs, clearSelection, leaveSelectionIfAll, setView }: ItemActionsOptions) {
   const { confirm, prompt } = dialogs;
   const { albums } = library;
+  const copying = useCopy(notify);
   const pick = (ids: string[]) => ids.map((id) => itemsById.get(id)).filter((item): item is MediaItem => item !== undefined);
 
   const albumNameIsFree = (name: string, exceptId?: string) =>
@@ -205,21 +207,7 @@ export function useItemActions({ library, itemsById, currentAlbum, trashed, noti
   const downloadIds = async (ids: string[]) => {
     const chosen = pick(ids);
     if (isDesktopApp) {
-      try {
-        const result = await copyFilesToFolder(chosen.flatMap((item) => (item.file.path ? [item.file.path] : [])));
-        if (!result) return;
-        const folderName = result.destination.split('/').pop() || result.destination;
-        notify({
-          tone: result.failed.length > 0 ? 'error' : 'success',
-          title: `${formatCount(result.copied, 'fichier copié', 'fichiers copiés')} dans « ${folderName} »`,
-          description: result.failed.length > 0 ? `${formatCount(result.failed.length, 'fichier n’a pas pu être copié', 'fichiers n’ont pas pu être copiés')}.` : undefined,
-          action: { label: 'Afficher dans le Finder', onClick: () => void revealInFinder(result.destination) },
-        });
-        leaveSelectionIfAll(ids);
-      } catch (error) {
-        console.error(error);
-        notify({ tone: 'error', title: 'La copie a échoué' });
-      }
+      await copying.copy(chosen, () => leaveSelectionIfAll(ids));
       return;
     }
     if (chosen.length > MAX_DOWNLOADS) {
@@ -243,6 +231,8 @@ export function useItemActions({ library, itemsById, currentAlbum, trashed, noti
     clearLibrary,
     exportInformation,
     downloadIds,
+    copyStatus: copying.status,
+    cancelCopy: copying.cancel,
   };
 }
 

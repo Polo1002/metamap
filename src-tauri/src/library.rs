@@ -254,7 +254,7 @@ fn parse(text: &str) -> Result<Values, String> {
 }
 
 /// Écrit dans un fichier temporaire, force l'écriture sur le disque, puis remplace l'ancien.
-fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);

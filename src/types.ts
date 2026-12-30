@@ -76,6 +76,8 @@ export interface NavItemConfig {
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type MapStyle = 'fr' | 'osm';
+/** Photos d'un lieu ouvert sur la carte : à côté d'elle, ou en grand à sa place. */
+export type PlaceLayout = 'side' | 'full';
 
 export type SortOption =
   | 'date-desc'
@@ -99,6 +101,7 @@ export interface BadgeSettings {
 export interface Settings {
   theme: ThemeMode;
   mapStyle: MapStyle;
+  placeLayout: PlaceLayout;
   placeNames: boolean;
   badges: BadgeSettings;
   sort: SortOption;
@@ -115,6 +118,9 @@ export interface FolderInfo {
 export interface ImportStatus {
   folder: string;
   current: number;
+  /** 0 tant que la liste des fichiers du dossier n'est pas connue. */
   total: number;
   queued: number;
+  /** Temps restant estimé, en secondes ; absent tant que le rythme de lecture n'est pas connu. */
+  remaining?: number;
 }

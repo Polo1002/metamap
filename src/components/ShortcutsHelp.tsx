@@ -27,7 +27,7 @@ const GROUPS: Array<{ title: string; shortcuts: Shortcut[] }> = [
     title: 'Galerie',
     shortcuts: [
       [[MOD, 'A'], 'Tout sélectionner'],
-      [['Échap'], 'Quitter la sélection'],
+      [['Échap'], 'Quitter la sélection, ou le lieu ouvert sur la carte'],
       [[MOD, '+'], 'Agrandir les vignettes'],
       [[MOD, '−'], 'Réduire les vignettes'],
       [[MOD, 'clic'], 'Ajouter ou retirer de la sélection'],

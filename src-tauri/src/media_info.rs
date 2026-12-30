@@ -125,7 +125,7 @@ pub async fn read_media_info(
 mod image {
     use super::MediaInfo;
     use objc2_core_foundation::{
-        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
+        CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
     };
     use objc2_image_io::{
         CGImageSource, kCGImagePropertyExifDateTimeDigitized, kCGImagePropertyExifDateTimeOriginal,
@@ -138,6 +138,8 @@ mod image {
         kCGImagePropertyTIFFImageDescription, kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel,
         kCGImageSourceShouldCache,
     };
+    use std::fs::File;
+    use std::io::Read;
     use std::path::Path;
 
     type Dict = CFDictionary<CFString, CFType>;
@@ -171,10 +173,72 @@ mod image {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Début du fichier lu d'abord : il contient presque toujours toutes les informations.
+    const HEAD_BYTES: u64 = 256 * 1024;
+
+    /// Début d'un JPEG, s'il contient toutes ses informations : elles précèdent l'image elle-même,
+    /// annoncée par un marqueur SOF. ImageIO, à qui l'on donne le fichier, le lit presque en entier :
+    /// sur un disque dur, c'est trois à quatre fois plus long.
+    pub(super) fn jpeg_head(path: &Path) -> Option<Vec<u8>> {
+        let mut head = Vec::new();
+        File::open(path)
+            .ok()?
+            .take(HEAD_BYTES)
+            .read_to_end(&mut head)
+            .ok()?;
+        header_is_complete(&head).then_some(head)
+    }
+
+    /// Suit les segments du JPEG jusqu'au marqueur SOF (dimensions), qui doit être entier.
+    pub(super) fn header_is_complete(data: &[u8]) -> bool {
+        if data.get(..2) != Some(&[0xff, 0xd8]) {
+            return false;
+        }
+        let mut at = 2;
+        loop {
+            // Des octets 0xFF de remplissage peuvent précéder un marqueur.
+            while data.get(at) == Some(&0xff) && data.get(at + 1) == Some(&0xff) {
+                at += 1;
+            }
+            let Some(&[0xff, marker, high, low]) = data.get(at..at + 4) else {
+                return false;
+            };
+            let end = at + 2 + usize::from(u16::from_be_bytes([high, low]));
+            match marker {
+                0xc4 | 0xc8 | 0xcc => {}
+                0xc0..=0xcf => return end <= data.len(),
+                // Début de l'image sans dimensions : fichier anormal, laissé à la lecture complète.
+                0xd8..=0xda => return false,
+                _ => {}
+            }
+            at = end;
+        }
+    }
+
     pub fn read(path: &Path) -> Option<MediaInfo> {
+        if matches!(super::extension(path).as_str(), "jpg" | "jpeg")
+            && let Some(head) = jpeg_head(path)
+        {
+            // SAFETY : options absentes.
+            let source = unsafe { CGImageSource::with_data(&CFData::from_bytes(&head), None) };
+            if let Some(info) = source.and_then(|source| describe(&source))
+                && info.width > 0
+            {
+                return Some(info);
+            }
+        }
+        read_whole(path)
+    }
+
+    /// Lecture par ImageIO à partir du fichier : HEIC, PNG, RAW… et JPEG à l'en-tête inhabituel.
+    pub(super) fn read_whole(path: &Path) -> Option<MediaInfo> {
         let url = CFURL::from_file_path(path)?;
         // SAFETY : options absentes.
         let source = unsafe { CGImageSource::with_url(&url, None) }?;
+        describe(&source)
+    }
+
+    fn describe(source: &CGImageSource) -> Option<MediaInfo> {
         let no: &CFType = CFBoolean::new(false);
         // SAFETY : constante d'ImageIO, valeur booléenne attendue.
         let options = unsafe {
@@ -783,6 +847,32 @@ mod tests {
             boxed(b"meta", &meta),
         ]
         .concat()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn jpeg_header_must_reach_the_dimensions() {
+        // SOI, puis APP1 (4 octets de contenu), puis SOF0 (dimensions).
+        let start = [0xff, 0xd8, 0xff, 0xe1, 0, 6, 1, 2, 3, 4];
+        let dimensions = [0xff, 0xc0, 0, 11, 8, 0, 10, 0, 20, 1, 1, 0x11, 0];
+        let whole = [&start[..], &dimensions[..]].concat();
+        assert!(image::header_is_complete(&whole));
+        // Début coupé au milieu d'un segment ou des dimensions : lecture complète.
+        assert!(!image::header_is_complete(&whole[..whole.len() - 1]));
+        assert!(!image::header_is_complete(&start));
+        assert!(!image::header_is_complete(&whole[..7]));
+        // Une table (DHT) n'est pas prise pour les dimensions, et le remplissage est sauté.
+        let table = [0xff, 0xff, 0xc4, 0, 3, 0];
+        assert!(!image::header_is_complete(
+            &[&start[..], &table[..]].concat()
+        ));
+        assert!(image::header_is_complete(
+            &[&start[..], &table[..], &dimensions[..]].concat()
+        ));
+        // Image sans dimensions annoncées, et fichier qui n'est pas un JPEG.
+        assert!(!image::header_is_complete(&[0xff, 0xd8, 0xff, 0xda, 0, 2]));
+        assert!(!image::header_is_complete(b"\x89PNG\r\n\x1a\n"));
+        assert!(!image::header_is_complete(&[]));
     }
 
     #[test]

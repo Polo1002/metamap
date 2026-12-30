@@ -2,7 +2,7 @@ import { Download, Loader2, RotateCcw, RotateCw, Save, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import Cropper, { type Area } from 'react-easy-crop';
 import type { MediaItem } from '../../types';
-import { copyExif, DEFAULT_ADJUSTMENTS, filterCss, renderEditedImage, type Adjustments } from '../../lib/imageEditor';
+import { copyMetadata, DEFAULT_ADJUSTMENTS, filterCss, renderEditedImage, type Adjustments } from '../../lib/imageEditor';
 import { cn, downloadBlob } from '../../lib/utils';
 import { isDesktopApp, revealInFinder, saveNextTo, type WrittenFile } from '../../platform/desktop';
 import { Button, IconButton } from '../ui/Button';
@@ -93,10 +93,10 @@ export default function EditModal({ item, imageUrl, onClose, onCopySaved }: Edit
     setSaving(true);
     try {
       const edited = await renderEditedImage(imageUrl, area, adjustments);
-      const withExif = await copyExif(item.file, edited, { width: Math.round(area.width), height: Math.round(area.height) });
+      const complete = await copyMetadata(item, edited, { width: Math.round(area.width), height: Math.round(area.height) });
       const filename = `${baseName(item.name)}-retouche.jpg`;
       if (isDesktopApp && item.file.path) {
-        const written = await saveNextTo(item.file.path, filename, withExif);
+        const written = await saveNextTo(item.file.path, filename, complete);
         onCopySaved?.(written, item);
         notify({
           tone: 'success',
@@ -105,7 +105,7 @@ export default function EditModal({ item, imageUrl, onClose, onCopySaved }: Edit
           action: { label: 'Afficher dans le Finder', onClick: () => void revealInFinder(written.path) },
         });
       } else {
-        downloadBlob(withExif, filename);
+        downloadBlob(complete, filename);
         notify({ tone: 'success', title: 'Copie retouchée enregistrée', description: `« ${filename} » est dans vos téléchargements. L’original n’a pas été modifié.` });
       }
       onClose();
@@ -221,8 +221,8 @@ export default function EditModal({ item, imageUrl, onClose, onCopySaved }: Edit
             </Button>
             <p className="text-[13px] leading-relaxed text-white/50">
               {isDesktopApp
-                ? 'La copie est enregistrée en JPEG à côté de l’original, avec ses métadonnées (date, appareil, lieu) quand c’est possible.'
-                : 'La copie est enregistrée en JPEG dans vos téléchargements, avec les métadonnées de l’original (date, appareil, lieu) quand c’est possible.'}
+                ? 'La copie est enregistrée en JPEG à côté de l’original, avec sa date, son appareil, son lieu, sa légende et ses mots-clés.'
+                : 'La copie est enregistrée en JPEG dans vos téléchargements, avec la date, l’appareil, le lieu, la légende et les mots-clés de l’original.'}
             </p>
           </div>
         </div>

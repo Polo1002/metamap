@@ -90,6 +90,20 @@
     text-rendering: optimizeLegibility;
   }
 
+  /* Pas d'effet élastique en haut ni en bas : il décollait toute l'interface du bord de la fenêtre. */
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
+  /* La frise chronologique sert d'ascenseur : celui de la fenêtre ferait double emploi. */
+  html.has-timeline {
+    scrollbar-width: none;
+  }
+  html.has-timeline::-webkit-scrollbar {
+    display: none;
+  }
+
   body {
     @apply bg-paper font-sans text-[15px] leading-normal text-ink;
     font-feature-settings: "tnum" 1;
@@ -209,7 +223,9 @@ input[type="range"].range::-moz-range-thumb {
   z-index: -1;
 }
 
-.photo-pin__frame img {
+/* Leaflet donne « width: auto » aux images de ses épingles : ce sélecteur doit rester plus précis que
+   le sien, sinon la photo déborde du cadre (paysage) ou ne le remplit pas (portrait). */
+.leaflet-marker-pane .photo-pin .photo-pin__frame img {
   display: block;
   width: 100%;
   height: 100%;

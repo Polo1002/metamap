@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import type { Album, BadgeSettings, CoreViewId, ImportStatus, MediaItem, SortOption, ViewId } from '../types';
 import { hasFilters, NO_FILTERS, type FilterCounts, type QuickFilters } from '../lib/filters';
 import { formatCount } from '../lib/format';
+import { formatRemaining } from '../lib/readingPace';
 import type { ItemGroup } from '../lib/library';
 import { TILE_SIZES } from '../lib/settings';
 import { cn } from '../lib/utils';
@@ -71,7 +72,7 @@ export function GalleryPage({ areaRef, ...props }: GalleryPageProps) {
       <EmptyView icon={<Loader2 className="animate-spin" />} title={`Lecture de « ${status.folder} »`}>
         {status.total === 0
           ? 'Recherche des photos et des vidéos du dossier…'
-          : `${status.current.toLocaleString('fr-FR')} sur ${status.total.toLocaleString('fr-FR')} fichiers. Les photos s’affichent au fur et à mesure de la lecture.`}
+          : `${status.current.toLocaleString('fr-FR')} sur ${status.total.toLocaleString('fr-FR')} fichiers${status.remaining === undefined ? '' : `, encore ${formatRemaining(status.remaining)}`}. Les photos s’affichent au fur et à mesure de la lecture.`}
       </EmptyView>
     ) : (
       <Welcome onAddFolder={props.onAddFolder} />

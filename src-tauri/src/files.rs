@@ -1,6 +1,6 @@
 //! Accès aux fichiers du Mac : lecture des dossiers ouverts, lecture partielle des fichiers,
-//! Corbeille, enregistrement d'une copie retouchée, copie vers un autre dossier et empreinte du
-//! contenu (recherche des doublons).
+//! Corbeille, enregistrement d'une copie retouchée et empreintes du contenu (doublons, fichiers
+//! déplacés). La copie vers un autre dossier est dans `copy.rs`.
 //!
 //! Par sécurité, l'interface ne peut lire ou modifier que des fichiers situés dans un dossier que
 //! l'utilisateur a lui-même ouvert (liste `AllowedRoots`).
@@ -69,7 +69,7 @@ impl AllowedRoots {
     }
 }
 
-fn modified_ms(metadata: &fs::Metadata) -> f64 {
+pub(crate) fn modified_ms(metadata: &fs::Metadata) -> f64 {
     metadata
         .modified()
         .ok()
@@ -111,7 +111,7 @@ fn is_system_library(dir: &Path, name: &str) -> bool {
 }
 
 /// Sous-dossier à ne pas parcourir : caché, paquet, ou réservé à macOS et aux applications.
-fn skips_folder(dir: &Path) -> bool {
+pub(crate) fn skips_folder(dir: &Path) -> bool {
     let Some(name) = dir.file_name().map(|name| name.to_string_lossy()) else {
         return false;
     };
@@ -144,7 +144,7 @@ pub async fn folder_covers(root: String, path: String) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Dossier où macOS place les disques, cartes et clés branchés.
-const VOLUMES: &str = "/Volumes";
+pub(crate) const VOLUMES: &str = "/Volumes";
 
 /// Numéro du volume qui contient ce chemin (il change quand un autre disque prend sa place).
 #[cfg(unix)]
@@ -160,7 +160,7 @@ fn device_of(path: &Path) -> io::Result<u64> {
 
 /// Numéro du volume d'un dossier ouvert. Un disque débranché peut laisser derrière lui un dossier
 /// vide dans `volumes` : il est alors sur le disque du Mac, et compte comme absent.
-fn mounted_device(root: &Path, volumes: &Path) -> io::Result<u64> {
+pub(crate) fn mounted_device(root: &Path, volumes: &Path) -> io::Result<u64> {
     let device = device_of(root)?;
     let under_volumes = root != volumes && root.starts_with(volumes);
     if under_volumes && device_of(volumes).is_ok_and(|mac| mac == device) {
@@ -185,6 +185,44 @@ pub async fn folder_present(
         .ok()
         .and_then(|root| mounted_device(&root, Path::new(VOLUMES)).ok())
         .is_some_and(|current| current == device))
+}
+
+/// Le dossier suivi a-t-il été déplacé, renommé ou supprimé ? Il faut que son dossier parent soit
+/// toujours là, sur un disque branché : sinon c'est le disque, ou le service en ligne, qui manque.
+fn is_gone(folder: &Path, volumes: &Path) -> bool {
+    let Some(parent) = folder.parent() else {
+        return false;
+    };
+    let is_disk = parent == volumes || parent.ends_with("Library/CloudStorage");
+    !is_disk
+        && mounted_device(parent, volumes).is_ok()
+        && fs::symlink_metadata(folder).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+#[tauri::command]
+pub async fn folder_gone(path: String) -> bool {
+    is_gone(Path::new(&path), Path::new(VOLUMES))
+}
+
+/// Noms des fichiers de chaque dossier, sans ses sous-dossiers : pour trouver ce qui accompagne une
+/// photo (retouches, informations). Liste vide pour un dossier illisible ou qui n'est pas ouvert.
+#[tauri::command]
+pub async fn folder_names(
+    roots: State<'_, AllowedRoots>,
+    paths: Vec<String>,
+) -> Result<Vec<Vec<String>>, String> {
+    let names = |path: &String| -> Vec<String> {
+        let Ok(folder) = roots.check(path) else {
+            return Vec::new();
+        };
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.'))
+            .collect()
+    };
+    Ok(paths.iter().map(names).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -639,49 +677,12 @@ pub async fn save_next_to(
         let _ = fs::remove_file(&path);
         return Err(error.to_string());
     }
+    drop(file);
+    // Une photo sans date de prise de vue est classée à la date de son fichier : la copie la garde.
+    if let Ok(metadata) = fs::metadata(&original) {
+        crate::copy::keep_dates(&path, &metadata);
+    }
     written(&path)
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CopyOutcome {
-    copied: usize,
-    failed: Vec<String>,
-}
-
-/// Copie des fichiers vers un dossier choisi par l'utilisateur (sans écraser).
-#[tauri::command]
-pub async fn copy_files(
-    roots: State<'_, AllowedRoots>,
-    paths: Vec<String>,
-    destination: String,
-) -> Result<CopyOutcome, String> {
-    let destination = PathBuf::from(destination);
-    if !destination.is_dir() {
-        return Err("Le dossier de destination est introuvable".into());
-    }
-    let mut copied = 0;
-    let mut failed = Vec::new();
-    for path in paths {
-        let result = roots.check(&path).and_then(|source| {
-            let name = source
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let (target, mut output) = create_unique(&destination, &name)?;
-            let mut input = fs::File::open(&source).map_err(|error| error.to_string())?;
-            std::io::copy(&mut input, &mut output).map_err(|error| {
-                let _ = fs::remove_file(&target);
-                error.to_string()
-            })?;
-            Ok(())
-        });
-        match result {
-            Ok(()) => copied += 1,
-            Err(_) => failed.push(path),
-        }
-    }
-    Ok(CopyOutcome { copied, failed })
 }
 
 // ---------------------------------------------------------------------------
@@ -709,20 +710,68 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
 
 /// Empreintes des fichiers, dans l'ordre demandé ; `None` pour un fichier illisible ou situé hors
 /// des dossiers ouverts.
-#[tauri::command]
-pub async fn hash_files(
+async fn each_file(
     roots: State<'_, AllowedRoots>,
     paths: Vec<String>,
+    fingerprint: fn(&Path) -> io::Result<String>,
 ) -> Result<Vec<Option<String>>, String> {
     let checked: Vec<Option<PathBuf>> = paths.iter().map(|path| roots.check(path).ok()).collect();
     tauri::async_runtime::spawn_blocking(move || {
         checked
             .into_iter()
-            .map(|path| path.and_then(|path| hash_file(&path).ok()))
+            .map(|path| path.and_then(|path| fingerprint(&path).ok()))
             .collect()
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+/// Au-delà de `4 × SAMPLE`, seuls le début, le milieu et la fin du fichier sont lus.
+const SAMPLE: u64 = 1024 * 1024;
+
+/// Empreinte rapide, pour reconnaître un fichier déplacé ou renommé : sa taille, puis tout son contenu,
+/// ou trois morceaux d'un mégaoctet pour un gros fichier. Même calcul que `src/lib/fileIdentity.ts`.
+fn identify_file(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_be_bytes());
+    let parts = if size <= 4 * SAMPLE {
+        vec![(0, size)]
+    } else {
+        vec![
+            (0, SAMPLE),
+            ((size - SAMPLE) / 2, SAMPLE),
+            (size - SAMPLE, SAMPLE),
+        ]
+    };
+    for (start, length) in parts {
+        let mut bytes = vec![0u8; length as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut bytes)?;
+        hasher.update(&bytes);
+    }
+    let digest = hasher.finalize();
+    Ok(digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+#[tauri::command]
+pub async fn identify_files(
+    roots: State<'_, AllowedRoots>,
+    paths: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    each_file(roots, paths, identify_file).await
+}
+
+#[tauri::command]
+pub async fn hash_files(
+    roots: State<'_, AllowedRoots>,
+    paths: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    each_file(roots, paths, hash_file).await
 }
 
 /// Dossiers passés au lancement (`open -a MetaMap --args ~/Photos`).
@@ -953,6 +1002,49 @@ mod tests {
             }
             assert!(started.elapsed().as_secs() < 60, "jamais débranché");
         }
+    }
+
+    /// Mêmes valeurs dans `src/lib/fileIdentity.test.ts` : la version web et l'application doivent
+    /// reconnaître les mêmes fichiers.
+    #[test]
+    fn identifies_a_file_by_size_and_samples() {
+        let dir = temp_dir("identite");
+        let path = dir.join("a.jpg");
+        let content = |length: usize| -> Vec<u8> { (0..length).map(|i| (i % 251) as u8).collect() };
+        fs::write(&path, content(1000)).unwrap();
+        let small = identify_file(&path).unwrap();
+        let mut large = content(5_000_000);
+        fs::write(&path, &large).unwrap();
+        let first = identify_file(&path).unwrap();
+        println!("{small} {first}");
+        assert_eq!(small, "5362b7ccabd82b96f2cb8f7704c52f92");
+        assert_eq!(first, "f81b15aad53586a44c89d2f696c40a9b");
+        // Milieu et fin comptent aussi.
+        for index in [2_500_000, 4_999_999] {
+            large[index] ^= 1;
+            fs::write(&path, &large).unwrap();
+            assert_ne!(identify_file(&path).unwrap(), first);
+            large[index] ^= 1;
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tells_a_renamed_folder_from_an_unplugged_disk() {
+        let dir = temp_dir("parti");
+        let volumes = dir.join("Volumes");
+        fs::create_dir_all(volumes.join("Disque")).unwrap();
+        fs::create_dir_all(dir.join("Library/CloudStorage")).unwrap();
+        fs::create_dir_all(dir.join("Photos/2024")).unwrap();
+        assert!(is_gone(&dir.join("Photos/2023"), &volumes));
+        assert!(!is_gone(&dir.join("Photos/2024"), &volumes));
+        // Le parent manque aussi : on ne sait pas.
+        assert!(!is_gone(&dir.join("Ailleurs/2024"), &volumes));
+        // Disque absent, ou dont il ne reste qu'un dossier vide ; service en ligne arrêté.
+        assert!(!is_gone(&volumes.join("Carte"), &volumes));
+        assert!(!is_gone(&volumes.join("Disque/DCIM"), &volumes));
+        assert!(!is_gone(&dir.join("Library/CloudStorage/Drive"), &volumes));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

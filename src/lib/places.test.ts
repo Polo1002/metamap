@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { MediaItem } from '../types';
-import { cityLabel, countryName, FAR_AWAY_LABEL, groupByCountry, nearestCity, parseCities } from './places';
+import { searchCities } from './manualPlaces';
+import { clockIn } from './organize/filmingDate';
+import { cityLabel, countryName, FAR_AWAY_LABEL, groupByCountry, nearCity, nearestCity, parseCities, timeZoneAt } from './places';
 
 const SAMPLE = [
   '# Essai',
@@ -99,8 +101,38 @@ describe('libellés', () => {
   });
 });
 
-describe('fichier des villes de l’application', () => {
-  const real = parseCities(readFileSync(new URL('../data/villes.tsv', import.meta.url), 'utf-8'));
+describe('nearCity', () => {
+  it('accorde « près de » avec le nom de la ville', () => {
+    expect(['Lyon', 'Annecy', 'Évry', 'Le Havre', 'Les Sables-d’Olonne', 'La Rochelle'].map(nearCity)).toEqual([
+      'Près de Lyon', 'Près d’Annecy', 'Près d’Évry', 'Près du Havre', 'Près des Sables-d’Olonne', 'Près de La Rochelle',
+    ]);
+  });
+});
+
+describe('fichiers des villes et des fuseaux de l’application', () => {
+  const read = (name: string) => readFileSync(new URL(`../data/${name}`, import.meta.url), 'utf-8');
+  const real = parseCities(read('villes.tsv'), { french: read('villes-fr.tsv'), zones: read('fuseaux.tsv') });
+
+  it('donne le nom français des grandes villes, sans perdre le nom d’origine', () => {
+    expect(nearestCity(real, 51.507, -0.128)?.name).toBe('Londres');
+    expect(nearestCity(real, 44.407, 8.934)?.name).toBe('Gênes');
+    expect(searchCities(real, 'london')[0].name).toBe('Londres');
+    expect(searchCities(real, 'londres')[0].name).toBe('Londres');
+    const known = new Set(real.countries.map((country, index) => `${country}\t${real.originalNames[index]}`));
+    const missing = read('villes-fr.tsv').split('\n').filter((line) => line && !line.startsWith('#') && !known.has(line.split('\t').slice(0, 2).join('\t')));
+    expect(missing).toEqual([]);
+  });
+
+  it('connaît le fuseau d’un lieu', () => {
+    expect(timeZoneAt(real, 48.857, 2.352)).toBe('Europe/Paris');
+    expect(timeZoneAt(real, 40.75, -73.99)).toBe('America/New_York');
+    // Miami : un autre nom de fuseau peut être plus proche, pourvu que l'heure soit la même.
+    const noon = new Date('2026-07-15T12:00:00Z');
+    expect(clockIn(timeZoneAt(real, 25.77, -80.19)!, noon)).toEqual(clockIn('America/New_York', noon));
+    expect(timeZoneAt(real, 34.05, -118.24)).toBe('America/Los_Angeles');
+    expect(timeZoneAt(real, 28.12, -15.43)).toBe('Atlantic/Canary');
+    expect(timeZoneAt(real, 36, -40)).toBeNull();
+  });
 
   it('contient les villes de GeoNames', () => {
     expect(real.names.length).toBeGreaterThan(30_000);

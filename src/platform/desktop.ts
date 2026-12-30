@@ -6,6 +6,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { MEDIA_EXTENSIONS } from '../lib/files';
 import { mimeTypeOf, type MediaFile } from '../lib/mediaFile';
+import type { PlannedFile } from '../lib/organize/plan';
+import type { FolderListing } from '../lib/organize/reserved';
 import { basename } from '../lib/paths';
 import type { FileBackend } from '../lib/storage';
 
@@ -119,12 +121,68 @@ export async function saveNextTo(originalPath: string, name: string, blob: Blob)
   });
 }
 
-/** Demande un dossier puis y copie les fichiers. Renvoie null si l'utilisateur annule. */
-export async function copyFilesToFolder(paths: string[]): Promise<{ copied: number; failed: string[]; destination: string } | null> {
+/** Demande où copier des fichiers ; null si l'utilisateur annule. */
+export async function pickDestination(): Promise<string | null> {
   const destination = await open({ directory: true, multiple: false, title: 'Copier dans le dossier…' });
-  if (!destination || Array.isArray(destination)) return null;
-  const result = await invoke<{ copied: number; failed: string[] }>('copy_files', { paths, destination });
-  return { ...result, destination };
+  return typeof destination === 'string' ? destination : null;
+}
+
+/** Noms des fichiers de ces dossiers, sans leurs sous-dossiers ; liste vide pour un dossier illisible. */
+export function folderNames(paths: string[]): Promise<string[][]> {
+  return invoke<string[][]>('folder_names', { paths });
+}
+
+/**
+ * missing : original absent ou illisible ; changed : modifié pendant la copie ; different : la copie
+ * relue n'était pas identique ; tooLarge : trop gros pour ce format de disque ; refused : refusé.
+ */
+export type CopyProblem = 'missing' | 'changed' | 'different' | 'tooLarge' | 'refused';
+
+export interface CopyReport {
+  /** Chemins des originaux copiés, et de ceux dont une copie identique était déjà là. */
+  copied: string[];
+  already: string[];
+  /** Parmi eux, ceux dont la copie déjà là porte d'autres dates : elle n'est pas modifiée. */
+  otherDates: string[];
+  /** Copiés, mais le disque d'arrivée n'a pas gardé toutes les dates ou étiquettes du Finder. */
+  incomplete: string[];
+  problems: Array<{ path: string; problem: CopyProblem; message: string }>;
+  stopped: 'cancelled' | 'full' | 'missing' | null;
+  /** Place nécessaire et place libre, quand elle manque avant de commencer. */
+  needed: number;
+  available: number;
+}
+
+/**
+ * Copie des groupes de fichiers (une photo, puis ses fichiers liés, qui gardent le même nom). Chaque
+ * copie est relue et comparée à l'original ; ses dates et étiquettes sont reprises ; rien n'est écrasé.
+ */
+export function copyFiles(groups: string[][], destination: string): Promise<CopyReport> {
+  return invoke<CopyReport>('copy_files', { groups, destination });
+}
+
+export function cancelCopy(): Promise<void> {
+  return invoke('cancel_copy');
+}
+
+export interface CopyProgress {
+  files: number;
+  totalFiles: number;
+  bytes: number;
+  totalBytes: number;
+}
+
+export function onCopyProgress(handler: (progress: CopyProgress) => void): () => void {
+  let unlisten: (() => void) | null = null;
+  let stopped = false;
+  void listen<CopyProgress>('copy-progress', (event) => handler(event.payload)).then((stop) => {
+    if (stopped) stop();
+    else unlisten = stop;
+  });
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
 }
 
 export function revealInFinder(path: string): Promise<void> {
@@ -287,6 +345,16 @@ export function hashFiles(paths: string[]): Promise<Array<string | null>> {
   return invoke<Array<string | null>>('hash_files', { paths });
 }
 
+/** Empreintes rapides, pour reconnaître un fichier déplacé (voir lib/fileIdentity.ts) ; null : illisible. */
+export function identifyFiles(paths: string[]): Promise<Array<string | null>> {
+  return invoke<Array<string | null>>('identify_files', { paths });
+}
+
+/** Dossier déplacé, renommé ou supprimé, alors que son disque est bien branché ? */
+export function folderGone(path: string): Promise<boolean> {
+  return invoke<boolean>('folder_gone', { path });
+}
+
 /** Informations lues par l'application (ImageIO pour les photos, structure MP4 / QuickTime pour les vidéos). */
 export interface NativeMediaInfo {
   /** Dimensions affichées (orientation appliquée). */
@@ -313,6 +381,86 @@ export interface NativeMediaInfo {
 /** Plusieurs fichiers à la fois, dans l'ordre des chemins ; null : format à lire dans la page. */
 export function readMediaInfo(paths: string[]): Promise<Array<NativeMediaInfo | null>> {
   return invoke<Array<NativeMediaInfo | null>>('read_media_info', { paths });
+}
+
+/** Tous les noms d'un dossier ouvert et de ses sous-dossiers, pour savoir s'il est réservé aux photos. */
+export function listFolderNames(root: string): Promise<FolderListing> {
+  return invoke<FolderListing>('list_folder_names', { root });
+}
+
+/** missing : absent ; changed : modifié depuis sa lecture ; exists : nom déjà pris ; refused : refusé par macOS. */
+export type MoveProblem = 'missing' | 'changed' | 'exists' | 'refused';
+
+export interface OrganizeOutcome {
+  /** Rangement enregistré, à donner à `undoOrganize` et à `settleOrganize` ; null s'il n'y en a pas. */
+  id: string | null;
+  /** Chemins relatifs au dossier rangé ; `to` est le nom réel sur le disque. */
+  moved: Array<{ from: string; to: string }>;
+  problems: Array<{ path: string; problem: MoveProblem; message: string }>;
+  /** cancelled : arrêté à la demande ; missing : disque débranché. */
+  stopped: 'cancelled' | 'missing' | null;
+}
+
+/**
+ * Déplace des fichiers dans un dossier ouvert (`root`), groupe par groupe : tous les fichiers d'un
+ * groupe, ou aucun. Aucun fichier n'est remplacé, copié ni supprimé.
+ */
+export function organizeFiles(root: string, label: string, groups: PlannedFile[][]): Promise<OrganizeOutcome> {
+  return invoke<OrganizeOutcome>('organize_files', { root, label, groups });
+}
+
+/** Remet en place les fichiers d'un rangement, même après un redémarrage. */
+export function undoOrganize(id: string): Promise<OrganizeOutcome> {
+  return invoke<OrganizeOutcome>('undo_organize', { id });
+}
+
+export function cancelOrganize(): Promise<void> {
+  return invoke('cancel_organize');
+}
+
+export interface OrganizeEntry {
+  id: string;
+  date: number;
+  /** Dossier rangé (chemin réel), et son nom dans la bibliothèque à ce moment-là. */
+  root: string;
+  label: string;
+  files: number;
+  /** Faux si l'application ou le disque s'est arrêté en route. */
+  finished: boolean;
+}
+
+/** Rangements qui peuvent être annulés, du plus récent au plus ancien. */
+export function organizeHistory(): Promise<OrganizeEntry[]> {
+  return invoke<OrganizeEntry[]>('organize_history');
+}
+
+export interface PendingMoves {
+  /** Déplacements dont la bibliothèque n'a pas été prévenue : l'application s'est arrêtée juste avant. */
+  ready: Array<{ id: string; root: string; label: string; moved: OrganizeOutcome['moved'] }>;
+  /** Rangements dont le disque n'est pas branché. */
+  waiting: number;
+}
+
+export function pendingMoves(): Promise<PendingMoves> {
+  return invoke<PendingMoves>('pending_moves');
+}
+
+/** La bibliothèque est enregistrée avec les nouveaux chemins de ce rangement (ou de son retour). */
+export function settleOrganize(id: string): Promise<void> {
+  return invoke('settle_organize', { id });
+}
+
+export function onOrganizeProgress(handler: (progress: { done: number; total: number }) => void): () => void {
+  let unlisten: (() => void) | null = null;
+  let stopped = false;
+  void listen<{ done: number; total: number }>('organize-progress', (event) => handler(event.payload)).then((stop) => {
+    if (stopped) stop();
+    else unlisten = stop;
+  });
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
 }
 
 export type MenuCommand = 'add-folder' | 'refresh-folders' | 'tiles-larger' | 'tiles-smaller' | 'undo' | 'show-palette' | 'show-shortcuts';

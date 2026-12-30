@@ -4,10 +4,12 @@
 //! bibliothèque dans un fichier, avec des sauvegardes. Les dossiers suivis sont relus dès qu'ils changent.
 
 mod bench;
+mod copy;
 mod files;
 mod library;
 mod media_info;
 mod menu;
+mod organize;
 mod thumbnails;
 mod watch;
 
@@ -38,11 +40,22 @@ pub fn run() {
             files::read_file_range,
             files::move_to_trash,
             files::save_next_to,
-            files::copy_files,
+            copy::copy_files,
+            copy::cancel_copy,
             files::launch_paths,
             files::save_text_file,
             files::hash_files,
+            files::identify_files,
+            files::folder_gone,
+            files::folder_names,
             media_info::read_media_info,
+            organize::list_folder_names,
+            organize::organize_files,
+            organize::undo_organize,
+            organize::cancel_organize,
+            organize::organize_history,
+            organize::pending_moves,
+            organize::settle_organize,
             watch::watch_folders,
             library::library_load,
             library::library_set,

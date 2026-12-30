@@ -162,7 +162,7 @@ function DesktopBackups() {
         }
       />
 
-      <div className="py-2.5">
+      <div className="py-3">
         <p className="text-ink">Sauvegardes automatiques</p>
         <p className="text-sm leading-snug text-muted">
           Une copie par jour d’utilisation, gardée 14 jours. Restaurer ou importer copie d’abord l’état actuel.
