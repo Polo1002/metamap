@@ -1,20 +1,15 @@
 import type { MediaItem } from '../types';
 import type { MediaFile } from './mediaFile';
-import { hashFiles, isDesktopApp } from '../platform/desktop';
 
 /**
- * Empreinte du contenu d'un fichier, pour reconnaître les doublons.
+ * Empreinte du contenu entier d'un fichier, pour confirmer les doublons dans la version web (dans
+ * l'application Mac, la partie Rust s'en charge : voir src-tauri/src/duplicates.rs).
  *
- * - Application Mac : SHA-256 du fichier, calculé par la partie Rust (rapide, sans copie).
- * - Version web : SHA-256 de chaque morceau de 8 Mo, puis de la suite de ces empreintes ; une
- *   vidéo de plusieurs gigaoctets n'est jamais chargée d'un bloc en mémoire.
- *
- * Les empreintes sont gardées pendant la session : relancer la recherche est immédiat.
+ * SHA-256 de chaque morceau de 8 Mo, puis de la suite de ces empreintes : une vidéo de plusieurs
+ * gigaoctets n'est jamais chargée d'un bloc en mémoire. Les empreintes sont gardées pendant la session.
  */
 
 const CHUNK_BYTES = 8 * 1024 * 1024;
-const DESKTOP_BATCH = 8;
-const CONCURRENCY = 2;
 
 const known = new Map<string, string | null>();
 const cacheKey = (item: MediaItem) => `${item.id}\n${item.size}\n${item.lastModified}`;
@@ -38,48 +33,17 @@ async function browserFingerprint(file: MediaFile, signal: AbortSignal): Promise
   }
 }
 
-/**
- * Empreintes des éléments (null : fichier illisible). `onProgress` reçoit le nombre de fichiers
- * traités ; après une annulation, les empreintes déjà calculées sont renvoyées.
- */
-export async function fingerprintItems(
-  items: MediaItem[],
-  options: { signal: AbortSignal; onProgress: (done: number) => void },
-): Promise<Map<string, string | null>> {
+/** Empreintes des éléments ; null pour un fichier illisible. Un arrêt laisse les suivants de côté. */
+export async function fingerprintItems(items: readonly MediaItem[], signal: AbortSignal): Promise<Map<string, string | null>> {
   const result = new Map<string, string | null>();
-  const pending: MediaItem[] = [];
   for (const item of items) {
-    const cached = known.get(cacheKey(item));
-    if (cached !== undefined) result.set(item.id, cached);
-    else pending.push(item);
-  }
-  let done = result.size;
-  options.onProgress(done);
-
-  const store = (item: MediaItem, hash: string | null) => {
-    known.set(cacheKey(item), hash);
-    result.set(item.id, hash);
-    done += 1;
-  };
-
-  // Lots traités chacun par une file : sur le Mac, plusieurs fichiers par appel à la partie Rust.
-  const batches: MediaItem[][] = [];
-  const size = isDesktopApp ? DESKTOP_BATCH : 1;
-  for (let index = 0; index < pending.length; index += size) batches.push(pending.slice(index, index + size));
-  let cursor = 0;
-
-  const worker = async () => {
-    while (!options.signal.aborted && cursor < batches.length) {
-      const batch = batches[cursor++];
-      if (isDesktopApp && batch.every((item) => item.file.path)) {
-        const hashes = await hashFiles(batch.map((item) => item.file.path!)).catch(() => batch.map(() => null));
-        batch.forEach((item, index) => store(item, hashes[index] ?? null));
-      } else {
-        for (const item of batch) store(item, await browserFingerprint(item.file, options.signal));
-      }
-      options.onProgress(done);
+    let hash = known.get(cacheKey(item));
+    if (hash === undefined) {
+      hash = await browserFingerprint(item.file, signal);
+      if (signal.aborted) break;
+      known.set(cacheKey(item), hash);
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, batches.length) }, worker));
+    result.set(item.id, hash);
+  }
   return result;
 }

@@ -6,6 +6,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { MEDIA_EXTENSIONS } from '../lib/files';
 import { mimeTypeOf, type MediaFile } from '../lib/mediaFile';
+import type { CopyDetails, FileDate } from '../lib/duplicateMerge';
 import type { PlannedFile } from '../lib/organize/plan';
 import type { FolderListing } from '../lib/organize/reserved';
 import { basename } from '../lib/paths';
@@ -340,14 +341,45 @@ export function onFoldersChanged(handler: (paths: string[]) => void): () => void
   };
 }
 
-/** Empreintes SHA-256 du contenu des fichiers (null : fichier illisible). */
-export function hashFiles(paths: string[]): Promise<Array<string | null>> {
-  return invoke<Array<string | null>>('hash_files', { paths });
-}
-
-/** Empreintes rapides, pour reconnaître un fichier déplacé (voir lib/fileIdentity.ts) ; null : illisible. */
+/** Empreintes rapides, pour reconnaître un fichier déplacé ou un doublon (voir lib/fileIdentity.ts) ; null : illisible. */
 export function identifyFiles(paths: string[]): Promise<Array<string | null>> {
   return invoke<Array<string | null>>('identify_files', { paths });
+}
+
+/** Dates, étiquettes et commentaires du Finder ; null pour un fichier illisible. */
+export function describeCopies(paths: string[]): Promise<Array<CopyDetails | null>> {
+  return invoke<Array<CopyDetails | null>>('describe_copies', { paths });
+}
+
+export interface KnownFile {
+  path: string;
+  size: number;
+  modified: number;
+}
+
+export interface UniteRequest {
+  keep: KnownFile;
+  /** Copies comparées une dernière fois ; elles ne sont pas modifiées. */
+  others: KnownFile[];
+  created: FileDate | null;
+  modified: FileDate | null;
+  marks: Array<{ from: string; name: string }>;
+  /** Étiquettes à retirer (annulation). */
+  unmark?: string[];
+}
+
+export type UniteProblem = 'missing' | 'changed' | 'different' | 'refused';
+
+export interface UniteOutcome {
+  problem: UniteProblem | null;
+  message: string | null;
+  /** Date de modification du fichier gardé, en millisecondes. */
+  modified: number;
+}
+
+/** Vérifie que les copies de chaque groupe sont identiques, puis reporte dates et étiquettes sur celle qu'on garde. */
+export function uniteCopies(groups: UniteRequest[]): Promise<UniteOutcome[]> {
+  return invoke<UniteOutcome[]>('unite_copies', { groups });
 }
 
 /** Dossier déplacé, renommé ou supprimé, alors que son disque est bien branché ? */

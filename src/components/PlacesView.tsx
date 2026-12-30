@@ -5,6 +5,7 @@ import 'leaflet/dist/leaflet.css';
 import { ArrowLeft, Images, List, MapPin, Maximize2, Minimize2, Scan, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BadgeSettings, MapStyle, MediaItem, PlaceLayout } from '../types';
+import { APP_HEADER_HEIGHT } from '../hooks/useGalleryScroll';
 import { formatCoordinates, formatCount } from '../lib/format';
 import { getCachedPlaceName, reversePlaceName } from '../lib/geocode';
 import { groupItems, sortItems } from '../lib/library';
@@ -151,7 +152,7 @@ function PlaceTitle({ place, enabled, cities }: { place: SelectedPlace; enabled:
     <div className="min-w-0">
       <h2 className="truncate font-display text-xl font-semibold tracking-tight">{name ?? (online && fetched?.key !== key ? 'Recherche du lieu…' : 'Lieu')}</h2>
       <p className="text-sm text-muted tabular-nums">
-        {formatCount(place.items.length, 'élément')}, autour de {formatCoordinates(place.lat, place.lon)}
+        {formatCount(place.items.length, 'élément')}, autour de <span className="select-text">{formatCoordinates(place.lat, place.lon)}</span>
       </p>
     </div>
   );
@@ -395,7 +396,7 @@ export default function PlacesView({
   };
 
   return (
-    <div className="relative isolate flex h-[calc(100vh-4rem)] overflow-hidden border-t border-line">
+    <div className="relative isolate flex overflow-hidden select-none" style={{ height: `calc(100vh - ${APP_HEADER_HEIGHT}px)` }}>
       {listOpen && (
         <div className="contents" inert={full}>
           <PlacesList countries={countries} activeKey={selected?.city?.key ?? null} onSelect={selectCity} onClose={() => setListOpen(false)} />
@@ -479,20 +480,24 @@ export default function PlacesView({
               )}
             </div>
           </div>
-          <div className={cn('scrollbar-thin flex-1 overflow-y-auto', full ? 'px-4 pt-4 pb-10 sm:px-6' : 'px-5 pb-6')}>
-            <Gallery
-              groups={panelGroups}
-              favorites={favorites}
-              selection={selection}
-              badges={badges}
-              rowHeight={full ? TILE_SIZES[tileSize] : 120}
-              onOpen={(item) => onOpen(panelItems, item)}
-              onToggleSelect={(item, gesture) => onToggleSelect(item, gesture, panelItems)}
-              onToggleGroup={full ? onToggleGroup : undefined}
-              onResize={full ? onResize : undefined}
-              onContextMenu={onContextMenu}
-              onBeginDrag={onBeginDrag}
-            />
+          {/* La marge est à l'intérieur de ce qui défile : sur le cadre, elle décalerait la bande du mois vers le bas. */}
+          <div className="scrollbar-thin flex-1 overflow-y-auto">
+            <div className={full ? 'px-4 pt-4 pb-10 sm:px-6' : 'px-5 pb-6'}>
+              <Gallery
+                groups={panelGroups}
+                favorites={favorites}
+                selection={selection}
+                badges={badges}
+                rowHeight={full ? TILE_SIZES[tileSize] : 120}
+                onOpen={(item) => onOpen(panelItems, item)}
+                onToggleSelect={(item, gesture) => onToggleSelect(item, gesture, panelItems)}
+                onToggleGroup={full ? onToggleGroup : undefined}
+                onResize={full ? onResize : undefined}
+                onContextMenu={onContextMenu}
+                onBeginDrag={onBeginDrag}
+                stickyTop={0}
+              />
+            </div>
           </div>
         </aside>
       )}

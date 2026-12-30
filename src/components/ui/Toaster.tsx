@@ -62,7 +62,7 @@ function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
       role={toast.tone === 'error' ? 'alert' : 'status'}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className="pointer-events-auto flex w-full max-w-sm animate-slide-up items-start gap-3 rounded-xl border border-line bg-surface p-3.5 pr-2 shadow-[0_10px_30px_-12px_rgb(0_0_0/0.35)]"
+      className="pointer-events-auto flex w-full max-w-sm animate-slide-up items-start gap-3 select-none rounded-xl border border-line bg-surface p-3.5 pr-2 shadow-[0_10px_30px_-12px_rgb(0_0_0/0.35)]"
     >
       <Icon
         aria-hidden

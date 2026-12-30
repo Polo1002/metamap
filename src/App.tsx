@@ -288,7 +288,15 @@ export default function App() {
     if (view === 'duplicates' && hasLibrary) {
       return (
         <Suspense fallback={null}>
-          <DuplicatesView items={active} favorites={favorites} albums={albums} onOpen={openViewer} onTrash={actions.trashIds} />
+          <DuplicatesView
+            items={active}
+            favorites={favorites}
+            albums={albums}
+            places={library.manualPlaces}
+            duplicates={library.duplicates}
+            reading={library.importStatus !== null}
+            onOpen={openViewer}
+          />
         </Suspense>
       );
     }
@@ -375,7 +383,7 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b border-line bg-paper/92 backdrop-blur-md">
+        <header className="sticky top-0 z-30 border-b select-none border-line bg-paper/92 backdrop-blur-md">
           {selection ? (
             <SelectionBar
               count={selection.size}

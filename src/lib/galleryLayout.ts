@@ -14,6 +14,8 @@ export const HEADER_HEIGHT = 28;
 export const HEADER_GAP = 12;
 /** Espace entre deux groupes. */
 export const GROUP_GAP = 32;
+/** Marge au-dessus et au-dessous d'un titre dans sa bande, qui reste en haut pendant le défilement. */
+export const TITLE_PAD = 10;
 
 const MIN_RATIO = 0.4;
 const MAX_RATIO = 3.2;
@@ -130,6 +132,12 @@ export function headerAt(headers: HeaderBlock[], y: number): number {
     else high = middle;
   }
   return low - 1;
+}
+
+/** Hauteur où la bande de chaque titre peut glisser : jusqu'à celle du titre suivant, qui la pousse. */
+export function titleSpans(layout: GalleryLayout): number[] {
+  const headers = headerBlocks(layout);
+  return headers.map((header, index) => (headers[index + 1] ? headers[index + 1].top - TITLE_PAD : layout.height) - (header.top - TITLE_PAD));
 }
 
 /** Blocs qui croisent la bande [top, bottom] : indices de début (inclus) et de fin (exclue). */

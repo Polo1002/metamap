@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ImportStatus, MediaItem, SourceFile } from '../types';
 import { groupByRoot, isMediaSource } from '../lib/files';
-import { formatCount } from '../lib/format';
+import { formatCount, formatNumber } from '../lib/format';
 import { indexSources } from '../lib/indexing';
 import { keepUnreadable, planFolderImport, planImport, sortItems, type ImportPlan } from '../lib/library';
 import { dirOfPath, hidesDir, placeFolder, renamePrefix, uniqueLabel, validateFolders, type LinkedFolder } from '../lib/linkedFolders';
@@ -34,6 +34,7 @@ import {
 } from '../platform/desktop';
 import type { ToastInput } from '../components/ui/Toaster';
 import { useCollections } from './library/useCollections';
+import { useDuplicates } from './library/useDuplicates';
 import { useFileTracking } from './library/useFileTracking';
 import { useOrganizer } from './library/useOrganizer';
 import { useUndoStack } from './library/useUndoStack';
@@ -52,6 +53,8 @@ const FIRST_DISPLAY_MS = 400;
 const DISPLAY_INTERVAL_MS = 1000;
 /** Longue lecture : ce qui est lu est enregistré à ce rythme, pour reprendre là si elle s'arrête. */
 const SAVE_INTERVAL_MS = 5000;
+/** À partir de ce nombre de fichiers jamais lus, dire pourquoi la lecture sera longue. */
+const LONG_READ = 3000;
 /** Laisse la page prendre en compte les dossiers lus avant de chercher les fichiers déplacés. */
 const TRACK_DELAY_MS = 100;
 
@@ -233,13 +236,14 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       plan: ImportPlan,
       cachePrefix: string,
       {
-        extraReplacedDirs = [],
+        absorbed = [],
         unreadable = [],
         unreadableDirs = [],
         present,
         resume,
       }: {
-        extraReplacedDirs?: string[];
+        /** Dossiers déjà suivis que celui-ci contient : leur nom actuel, et leur future place. */
+        absorbed?: Array<{ label: string; dir: string }>;
         /** Dossiers illisibles : chemins sur le disque, et dans la bibliothèque. */
         unreadable?: string[];
         unreadableDirs?: string[];
@@ -254,13 +258,16 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       let lastUpdate = 0;
       setImportStatus({ folder: name, current: 0, total, queued: queueRef.current.length });
 
-      const before = itemsRef.current.filter((item) => isUnder(item.id, plan.dir) || extraReplacedDirs.some((dir) => isUnder(item.id, dir)));
+      const own = itemsRef.current.filter((item) => isUnder(item.id, plan.dir));
+      const before = absorbed.length === 0 ? own : itemsRef.current.filter((item) => isUnder(item.id, plan.dir) || absorbed.some(({ label }) => isUnder(item.id, label)));
       const importStart = performance.now();
       const importTimer = perfTimer('import');
 
       // Dossier absent de la bibliothèque : ses photos s'affichent au fur et à mesure de la lecture. Un
-      // dossier déjà affiché, lui, n'est remplacé qu'à la fin, pour ne rien faire disparaître en route.
-      const progressive = before.length === 0;
+      // dossier déjà affiché, lui, n'est remplacé qu'à la fin, pour ne rien faire disparaître en route ;
+      // de même pour les dossiers déjà suivis qu'il contient, dont les photos ne sont pas montrées deux fois.
+      const progressive = own.length === 0;
+      const isNew = (item: MediaItem) => !absorbed.some(({ dir }) => isUnder(item.id, dir));
       let shown = 0;
       let lastShown = importStart;
       const showPartial = (partial: MediaItem[]) => {
@@ -284,6 +291,18 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       const cacheTimer = perfTimer('cache:read');
       const cached = await readCachedUnder(cachePrefix);
       cacheTimer({ records: cached.size });
+      const reuse = new Map(before.map((item) => [item.id, item]));
+      const unread = plan.sources.filter((source) => {
+        const { size, lastModified } = reuse.get(source.path) ?? cached.get(cacheKeyOf(source)) ?? {};
+        return size !== source.file.size || lastModified !== source.file.lastModified;
+      }).length;
+      if (isDesktopApp && unread >= LONG_READ) {
+        notifyRef.current({
+          tone: 'info',
+          title: `Première lecture de « ${name} »`,
+          description: `${formatNumber(unread, 0)} fichiers à lire une première fois : c’est long sur un disque dur. Vous pouvez utiliser MetaMap pendant ce temps, et les prochaines ouvertures seront rapides.`,
+        });
+      }
       const fresh: CachedRecord[] = [];
       let saved = 0;
       let lastSaved = importStart;
@@ -299,7 +318,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       const sources = progressive ? [...plan.sources].sort((a, b) => b.file.lastModified - a.file.lastModified) : plan.sources;
       const result = await indexSources(sources, {
         signal: controller.signal,
-        reuse: new Map(before.map((item) => [item.id, item])),
+        reuse,
         cached,
         fresh,
         onProgress: (done, ready) => {
@@ -314,7 +333,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
           }
           if (progressive && done < total && ready.length > shown && now - lastShown > (shown === 0 ? FIRST_DISPLAY_MS : DISPLAY_INTERVAL_MS)) {
             lastShown = now;
-            showPartial(ready.slice());
+            showPartial(absorbed.length === 0 ? ready.slice() : ready.filter(isNew));
           }
         },
         onFailed: checkDisk,
@@ -353,7 +372,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       void syncCachedUnder(cachePrefix, fresh.slice(saved), new Set(plan.sources.map(cacheKeyOf)), unreadable).then(() => writeTimer({ records: fresh.length }));
       const keptIds = new Set(result.items.map((item) => item.id));
       releaseThumbnails(before.filter((item) => !keptIds.has(item.id)));
-      const replaced = [plan.dir, ...extraReplacedDirs];
+      const replaced = [plan.dir, ...absorbed.map(({ label }) => label)];
       updateItems((previous) =>
         sortItems([...previous.filter((item) => !replaced.some((dir) => isUnder(item.id, dir))), ...result.items], 'date-desc'),
       );
@@ -361,7 +380,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       setExcluded((previous) => previous.filter((dir) => !hidesDir(dir, plan.dir)));
       void afterNextPaint().then(() => importTimer({ files: total, items: itemsRef.current.length, painted: true }));
       // Un fichier illisible est toujours à sa place : il n'est pas à chercher ailleurs.
-      for (const dir of extraReplacedDirs) forgetRead(dir);
+      for (const { label } of absorbed) forgetRead(label);
       noteRead(plan.dir, { unreadable: unreadableDirs, failed: new Set(result.failed > 0 ? plan.sources.map(({ path }) => path).filter((id) => !keptIds.has(id)) : []) });
       return { ...result, difference: result.items.length - before.length };
     },
@@ -502,9 +521,10 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
         return;
       }
 
+      const newPlace = (folder: LinkedFolder) => `${label}/${folder.path.slice(root.length + 1)}`;
       if (!owner) rememberUnfinished(root);
       const result = await indexPlan(plan, `${root}/`, {
-        extraReplacedDirs: absorbed.map((folder) => folder.label),
+        absorbed: absorbed.map((folder) => ({ label: folder.label, dir: newPlace(folder) })),
         unreadableDirs,
         // Les informations déjà lues d'un dossier suivi à part restent aussi en mémoire.
         unreadable: [...scan.unreadable.map((rel) => under(root, rel)), ...separate.map((folder) => folder.path)],
@@ -527,7 +547,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
       if (result === 'cancelled') return;
 
       if (!owner) {
-        for (const folder of absorbed) renameIds(folder.label, `${label}/${folder.path.slice(root.length + 1)}`);
+        for (const folder of absorbed) renameIds(folder.label, newPlace(folder));
         setFolders((previous) => [...previous.filter((folder) => !absorbed.some((entry) => entry.path === folder.path)), { path: root, label }]);
         noteAdded(label);
       }
@@ -747,6 +767,7 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
   );
 
   const organizer = useOrganizer({ notifyRef, foldersRef, record, undoEntry, runExclusive, followMoves });
+  const duplicates = useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclusive, updateItems, uniteCopies: collections.uniteCopies });
 
   // -------------------------------------------------------------------------
   // Corbeille du Mac
@@ -806,6 +827,8 @@ export function useLibrary(notify: (toast: ToastInput) => void) {
     hidePermanently: collections.hidePermanently,
     sendToMacTrash,
     organizer,
+    duplicates,
+    manualPlaces: collections.manualPlaces,
     unhideAll: collections.unhideAll,
     toggleFavorite: collections.toggleFavorite,
     setFavorite: collections.setFavorite,

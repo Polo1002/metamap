@@ -54,6 +54,15 @@ impl AllowedRoots {
         roots.push(root.to_path_buf());
     }
 
+    /// Dossiers ouverts à cet instant, pour un travail fait à l'écart.
+    pub(crate) fn snapshot(&self) -> Self {
+        let roots = self
+            .0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self(RwLock::new(roots.clone()))
+    }
+
     /// Chemin réel du fichier s'il se trouve dans un dossier ouvert.
     pub fn check(&self, path: &str) -> Result<PathBuf, String> {
         let canonical = fs::canonicalize(path).map_err(|error| format!("{path} : {error}"))?;
@@ -529,7 +538,11 @@ pub struct TrashOutcome {
 
 /// Vérifie que le fichier est toujours celui que MetaMap a lu (même taille, même date) : deux
 /// cartes d'appareil photo portent souvent les mêmes noms de disque et de fichiers.
-fn check_unchanged(path: &Path, size: u64, modified: f64) -> Result<(), (TrashProblem, String)> {
+pub(crate) fn check_unchanged(
+    path: &Path,
+    size: u64,
+    modified: f64,
+) -> Result<(), (TrashProblem, String)> {
     let metadata =
         fs::metadata(path).map_err(|error| (TrashProblem::Missing, error.to_string()))?;
     if metadata.len() == size && modified_ms(&metadata) == modified {
@@ -690,8 +703,9 @@ pub async fn save_next_to(
 // ---------------------------------------------------------------------------
 
 /// Empreinte SHA-256 du contenu d'un fichier, en hexadécimal.
-fn hash_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn hash_file(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
+    crate::copy::details::skip_cache(&file);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
     loop {
@@ -708,35 +722,18 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-/// Empreintes des fichiers, dans l'ordre demandé ; `None` pour un fichier illisible ou situé hors
-/// des dossiers ouverts.
-async fn each_file(
-    roots: State<'_, AllowedRoots>,
-    paths: Vec<String>,
-    fingerprint: fn(&Path) -> io::Result<String>,
-) -> Result<Vec<Option<String>>, String> {
-    let checked: Vec<Option<PathBuf>> = paths.iter().map(|path| roots.check(path).ok()).collect();
-    tauri::async_runtime::spawn_blocking(move || {
-        checked
-            .into_iter()
-            .map(|path| path.and_then(|path| fingerprint(&path).ok()))
-            .collect()
-    })
-    .await
-    .map_err(|error| error.to_string())
-}
-
-/// Au-delà de `4 × SAMPLE`, seuls le début, le milieu et la fin du fichier sont lus.
+/// Au-delà de `READ_WHOLE`, seuls le début, le milieu et la fin du fichier sont lus.
 const SAMPLE: u64 = 1024 * 1024;
+pub(crate) const READ_WHOLE: u64 = 4 * SAMPLE;
 
-/// Empreinte rapide, pour reconnaître un fichier déplacé ou renommé : sa taille, puis tout son contenu,
+/// Empreinte rapide, pour reconnaître un fichier déplacé, renommé ou en double : sa taille, puis tout son contenu,
 /// ou trois morceaux d'un mégaoctet pour un gros fichier. Même calcul que `src/lib/fileIdentity.ts`.
 fn identify_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let size = file.metadata()?.len();
     let mut hasher = Sha256::new();
     hasher.update(size.to_be_bytes());
-    let parts = if size <= 4 * SAMPLE {
+    let parts = if size <= READ_WHOLE {
         vec![(0, size)]
     } else {
         vec![
@@ -758,20 +755,22 @@ fn identify_file(path: &Path) -> io::Result<String> {
         .collect())
 }
 
+/// Empreintes des fichiers, dans l'ordre demandé ; `None` pour un fichier illisible ou situé hors
+/// des dossiers ouverts.
 #[tauri::command]
 pub async fn identify_files(
     roots: State<'_, AllowedRoots>,
     paths: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
-    each_file(roots, paths, identify_file).await
-}
-
-#[tauri::command]
-pub async fn hash_files(
-    roots: State<'_, AllowedRoots>,
-    paths: Vec<String>,
-) -> Result<Vec<Option<String>>, String> {
-    each_file(roots, paths, hash_file).await
+    let checked: Vec<Option<PathBuf>> = paths.iter().map(|path| roots.check(path).ok()).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        checked
+            .into_iter()
+            .map(|path| path.and_then(|path| identify_file(&path).ok()))
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Dossiers passés au lancement (`open -a MetaMap --args ~/Photos`).

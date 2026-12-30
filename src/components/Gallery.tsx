@@ -4,7 +4,7 @@ import type { BadgeSettings, MediaItem } from '../types';
 import { APP_HEADER_HEIGHT, scrollParent, useScrollPosition } from '../hooks/useGalleryScroll';
 import { useInView } from '../hooks/useInView';
 import { formatCount, formatDuration } from '../lib/format';
-import { blocksBetween, headerAt, headerBlocks, layoutGallery, tileRatio, type GalleryBlock, type GalleryLayout, type HeaderBlock } from '../lib/galleryLayout';
+import { blocksBetween, headerAt, headerBlocks, layoutGallery, tileRatio, TITLE_PAD, titleSpans, type GalleryBlock, type HeaderBlock } from '../lib/galleryLayout';
 import { FEW_METADATA_THRESHOLD, hasLocation, qualityOf, type ItemGroup } from '../lib/library';
 import { perfRecord } from '../lib/perf';
 import { getThumbnail, peekThumbnail, type Thumbnail } from '../lib/thumbnails';
@@ -283,6 +283,8 @@ interface GalleryProps {
   onContextMenu?: GalleryActions['onContextMenu'];
   /** Glisser une vignette (vers un album, les favoris, la corbeille…). */
   onBeginDrag?: GalleryActions['onBeginDrag'];
+  /** Hauteur où s'arrête la bande du mois : sous l'en-tête de l'application, ou en haut du panneau qui défile. */
+  stickyTop?: number;
 }
 
 function useCompactRows() {
@@ -376,47 +378,35 @@ function GroupSelect({ block, selection, onToggleGroup }: GroupTitleProps) {
   );
 }
 
-function GroupTitle({ block, selection, onToggleGroup }: GroupTitleProps) {
-  return (
-    <div className="group/title absolute inset-x-0 flex items-center gap-3" style={{ top: block.top, height: block.height }}>
-      <h2 className="font-display text-[22px] leading-tight font-semibold tracking-tight text-ink">{block.label}</h2>
-      <span className="text-sm text-muted tabular-nums">{formatCount(block.count, 'élément')}</span>
-      <GroupSelect block={block} selection={selection} onToggleGroup={onToggleGroup} />
-    </div>
-  );
-}
-
 /**
- * Titre du mois en cours, gardé en haut pendant le défilement une fois le vrai titre sorti de l'écran,
- * avec le même bouton « Tout sélectionner ».
+ * Titre d'un groupe, dans une bande qui reste en haut pendant le défilement jusqu'à ce que le titre
+ * suivant la pousse. Le navigateur la place lui-même (`sticky`, dans un cadre de la hauteur du
+ * groupe) : elle ne saute pas et ne recouvre jamais le titre suivant.
  */
-function StickyTitle({ rootRef, layout, selection, onToggleGroup }: { rootRef: RefObject<HTMLDivElement | null>; layout: GalleryLayout } & Omit<GroupTitleProps, 'block'>) {
-  const headers = useMemo(() => headerBlocks(layout), [layout]);
-  const [state, setState] = useState({ index: -1, offset: APP_HEADER_HEIGHT });
-
-  useScrollPosition(
-    rootRef,
-    (position, frame) => {
-      const current = headerAt(headers, position);
-      // Le titre fixe n'apparaît qu'une fois le vrai titre caché sous l'en-tête.
-      const index = current >= 0 && position > headers[current].top + headers[current].height ? current : -1;
-      setState((previous) => (previous.index === index && previous.offset === frame.offset ? previous : { index, offset: frame.offset }));
-    },
-    headers,
-  );
-
-  const { index, offset } = state;
-  const block = index >= 0 ? headers[index] : null;
-  if (!block) return null;
+function GroupTitle({ block, span, stuck, stickyTop, selection, onToggleGroup }: GroupTitleProps & { span: number; stuck: boolean; stickyTop: number }) {
   return (
-    <div className="sticky z-20 h-0" style={{ top: offset }}>
-      <div className="group/title -mx-4 flex h-12 items-center gap-3 border-b border-line bg-paper/92 px-4 backdrop-blur-md sm:-mx-6 sm:px-6">
-        <p className="font-display text-lg leading-tight font-semibold tracking-tight text-ink">{block.label}</p>
+    <div className="pointer-events-none absolute inset-x-0" style={{ top: block.top - TITLE_PAD, height: span }}>
+      <div
+        data-group-title={stuck ? 'stuck' : ''}
+        className={cn(
+          'group/title pointer-events-auto sticky z-20 -mx-4 flex items-center gap-3 px-4 sm:-mx-6 sm:px-6',
+          stuck && 'border-b border-line bg-paper/92 backdrop-blur-md',
+        )}
+        style={{ top: stickyTop, height: block.height + 2 * TITLE_PAD }}
+      >
+        <h2 className="font-display text-[22px] leading-tight font-semibold tracking-tight text-ink">{block.label}</h2>
         <span className="text-sm text-muted tabular-nums">{formatCount(block.count, 'élément')}</span>
         <GroupSelect block={block} selection={selection} onToggleGroup={onToggleGroup} />
       </div>
     </div>
   );
+}
+
+/** Indice du titre retenu en haut de la galerie, ou -1 tant qu'il est à sa place. */
+function useStuckTitle(rootRef: RefObject<HTMLDivElement | null>, headers: HeaderBlock[]): number {
+  const [stuck, setStuck] = useState(-1);
+  useScrollPosition(rootRef, (position) => setStuck(headerAt(headers, position + TITLE_PAD - 1)), headers);
+  return stuck;
 }
 
 /**
@@ -537,6 +527,7 @@ export default function Gallery({
   onResize,
   onContextMenu,
   onBeginDrag,
+  stickyTop = APP_HEADER_HEIGHT,
 }: GalleryProps) {
   const compact = useCompactRows();
   // Sur un téléphone, les vignettes gardent la même progression, en plus petit.
@@ -544,20 +535,28 @@ export default function Gallery({
   const rootRef = useRef<HTMLDivElement>(null);
   const view = useGalleryView(rootRef);
   const layout = useMemo(() => layoutGallery(groups, view.width, rowHeight), [groups, view.width, rowHeight]);
+  const headers = useMemo(() => headerBlocks(layout), [layout]);
+  const spans = useMemo(() => titleSpans(layout), [layout]);
+  const stuck = useStuckTitle(rootRef, headers);
   const [start, end] = blocksBetween(layout, view.top - OVERSCAN, view.bottom + OVERSCAN);
+  const blocks = layout.blocks.slice(start, end);
+  // Le titre du groupe en cours reste dans la page, même quand ses rangées ont défilé bien plus loin.
+  const lead = headers[headerAt(headers, view.top - OVERSCAN)];
+  if (lead && !blocks.includes(lead)) blocks.unshift(lead);
   useRenderTiming(groups);
   usePinchResize(onResize);
   const actions = useMemo(() => ({ onContextMenu, onBeginDrag }), [onContextMenu, onBeginDrag]);
 
   return (
     <GalleryActionsContext.Provider value={actions}>
-      <div ref={rootRef} className="relative" style={{ height: layout.height }}>
-        <StickyTitle rootRef={rootRef} layout={layout} selection={selection} onToggleGroup={onToggleGroup} />
+      <div ref={rootRef} className="relative select-none" style={{ height: layout.height }}>
         {timeline && !compact && <GalleryTimeline rootRef={rootRef} layout={layout} />}
-        {layout.blocks.slice(start, end).map((block) =>
-          block.kind === 'header' ? (
-            <GroupTitle key={block.key} block={block} selection={selection} onToggleGroup={onToggleGroup} />
-          ) : (
+        {blocks.map((block) => {
+          if (block.kind === 'header') {
+            const index = headers.indexOf(block);
+            return <GroupTitle key={block.key} block={block} span={spans[index]} stuck={index === stuck} stickyTop={stickyTop} selection={selection} onToggleGroup={onToggleGroup} />;
+          }
+          return (
             <Row
               key={block.key}
               block={block}
@@ -568,8 +567,8 @@ export default function Gallery({
               onOpen={onOpen}
               onToggleSelect={onToggleSelect}
             />
-          ),
-        )}
+          );
+        })}
       </div>
     </GalleryActionsContext.Provider>
   );

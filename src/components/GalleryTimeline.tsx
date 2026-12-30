@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { APP_HEADER_HEIGHT, STATUS_BAR_HEIGHT, useScrollPosition, type ScrollFrame } from '../hooks/useGalleryScroll';
-import { headerAt, headerBlocks, type GalleryLayout } from '../lib/galleryLayout';
+import { headerAt, headerBlocks, TITLE_PAD, type GalleryLayout } from '../lib/galleryLayout';
 
 /** Marge en haut et en bas de la frise. */
 const PAD = 14;
@@ -69,13 +69,13 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
   }, [headers, scrollable, track]);
 
   const showMonths = headers.length <= track / 5;
-  const current = headerAt(headers, position + 1);
+  const current = headerAt(headers, position + TITLE_PAD + 1);
   const hovered = hover === null ? -1 : headerAt(headers, toGallery(hover) + 1);
 
   const scrollTo = (y: number) => frameRef.current?.scrollTo(y);
   const goToHeader = (index: number) => {
     const header = headers[Math.min(Math.max(index, 0), headers.length - 1)];
-    if (header) scrollTo(header.top);
+    if (header) scrollTo(header.top - TITLE_PAD);
   };
 
   const localY = (event: PointerEvent) => event.clientY - (railRef.current?.getBoundingClientRect().top ?? 0) - PAD;
@@ -84,6 +84,12 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = { startY: event.clientY, moved: false };
+    document.documentElement.classList.add('is-scrubbing');
+  };
+
+  const endDrag = () => {
+    drag.current = null;
+    document.documentElement.classList.remove('is-scrubbing');
   };
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -97,7 +103,7 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
 
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     const state = drag.current;
-    drag.current = null;
+    endDrag();
     if (state && !state.moved) goToHeader(headerAt(headers, toGallery(localY(event)) + 1));
   };
 
@@ -127,7 +133,7 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
   useLayoutEffect(() => {
     if (!shown) return;
     document.documentElement.classList.add('has-timeline');
-    return () => document.documentElement.classList.remove('has-timeline');
+    return () => document.documentElement.classList.remove('has-timeline', 'is-scrubbing');
   }, [shown]);
 
   if (!shown) return null;
@@ -146,9 +152,7 @@ export default function GalleryTimeline({ rootRef, layout }: { rootRef: RefObjec
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => {
-        drag.current = null;
-      }}
+      onPointerCancel={endDrag}
       onPointerLeave={() => !drag.current && setHover(null)}
       onKeyDown={onKeyDown}
       className="group/timeline fixed right-0 bottom-[33px] z-20 w-14 cursor-ns-resize touch-none select-none outline-none focus-visible:bg-surface-2/80"

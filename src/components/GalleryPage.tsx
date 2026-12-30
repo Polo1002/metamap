@@ -86,7 +86,7 @@ export function GalleryPage({ areaRef, ...props }: GalleryPageProps) {
   const trashActions = view === 'trash' && props.trashedCount > 0;
 
   return (
-    <div ref={areaRef} className={cn('px-4 pt-1 pb-16 sm:px-6', showTimeline && 'sm:pr-[76px]')}>
+    <div ref={areaRef} className={cn('px-4 pt-1 pb-16 select-none sm:px-6', showTimeline && 'sm:pr-[76px]')}>
       <div className="mb-6 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
         {viewItems.length > 0 && view !== 'trash' && (
           <FilterChips filters={filters} counts={props.filterCounts} onChange={props.onFiltersChange} hideKind={view === 'photos' || view === 'videos'} hideFavorites={view === 'favorites'} />

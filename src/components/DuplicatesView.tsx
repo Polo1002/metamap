@@ -1,10 +1,15 @@
-import { CheckCircle2, CopyCheck, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { CheckCircle2, CopyCheck, Loader2, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Album, MediaItem } from '../types';
-import { groupByFingerprint, onSeveralVolumes, pickKeeper, sameSizeCandidates, wastedBytes, type DuplicateGroup } from '../lib/duplicates';
-import { fingerprintItems } from '../lib/fingerprint';
+import type { Duplicates, MergeJob } from '../hooks/library/useDuplicates';
+import { albumsByItem, CONFLICT_TEXTS, describeMerge, planMerge, type CopyFacts, type MergePlan } from '../lib/duplicateMerge';
+import { byWastedBytes, currentGroups, onSeveralVolumes, pickKeeper, wastedBytes, type DuplicateGroup } from '../lib/duplicates';
+import { forgetFacts, searchDuplicates } from '../lib/duplicateSearch';
 import { formatBytes, formatCount, formatLongDate } from '../lib/format';
+import type { ManualPlaces } from '../lib/manualPlaces';
 import { cn } from '../lib/utils';
+import { isDesktopApp } from '../platform/desktop';
+import { useInView } from '../hooks/useInView';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import { EmptyView } from './EmptyStates';
 import { Button } from './ui/Button';
@@ -14,18 +19,25 @@ interface DuplicatesViewProps {
   items: MediaItem[];
   favorites: ReadonlySet<string>;
   albums: Album[];
+  places: Readonly<ManualPlaces>;
+  duplicates: Duplicates;
+  /** Un dossier est en cours de lecture : rien n'est mis à la corbeille pendant ce temps. */
+  reading: boolean;
   onOpen: (items: MediaItem[], item: MediaItem) => void;
-  onTrash: (ids: string[]) => void;
 }
 
-type Progress = { done: number; total: number } | null;
+/** Groupes affichés d'un coup ; la suite vient en descendant dans la page. */
+const PAGE = 30;
+/** Copies montrées par groupe : certains en ont plus de cent. */
+const MAX_CARDS = 8;
+/** Intervalle entre deux mises à jour de la page pendant la recherche. */
+const REFRESH_MS = 400;
 
-function CopyCard({ item, keep, onKeep, onOpen }: { item: MediaItem; keep: boolean; onKeep: () => void; onOpen: () => void }) {
-  const url = useThumbnailUrl(item, 1);
+function CopyCard({ item, preview, keep, onKeep, onOpen }: { item: MediaItem; preview: string | null; keep: boolean; onKeep: () => void; onOpen: () => void }) {
   return (
     <li className={cn('flex w-[220px] shrink-0 flex-col overflow-hidden rounded-xl border bg-surface', keep ? 'border-accent/50 shadow-[0_0_0_1px_var(--color-accent)]' : 'border-line')}>
       <button type="button" onClick={onOpen} className="relative aspect-[4/3] bg-tile" aria-label={`Ouvrir ${item.name}`}>
-        {url && <img src={url} alt="" className="size-full object-cover" draggable={false} />}
+        {preview && <img src={preview} alt="" className="size-full object-cover" draggable={false} />}
         {keep && (
           <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-on-accent">
             <CheckCircle2 className="size-3.5" />
@@ -51,70 +63,179 @@ function CopyCard({ item, keep, onKeep, onOpen }: { item: MediaItem; keep: boole
   );
 }
 
+interface GroupProps {
+  group: DuplicateGroup;
+  plan: MergePlan;
+  disabled: boolean;
+  onKeep: (id: string) => void;
+  onMerge: () => void;
+  onOpen: (item: MediaItem) => void;
+}
+
+function GroupSection({ group, plan, disabled, onKeep, onMerge, onOpen }: GroupProps) {
+  const [open, setOpen] = useState(false);
+  // Les copies sont identiques : une seule miniature sert à toutes.
+  const preview = useThumbnailUrl(plan.keeper, 1);
+  const cards = [plan.keeper, ...plan.extras];
+  const shown = open ? cards : cards.slice(0, MAX_CARDS);
+  const gains = describeMerge(plan);
+  return (
+    <section aria-label={`Doublons de ${plan.keeper.name}`}>
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h3 className="font-display text-lg font-semibold tracking-tight">{plan.keeper.name}</h3>
+        <span className="text-sm text-muted">
+          {group.items.length} copies de {formatBytes(group.items[0].size)}
+        </span>
+        {!plan.conflicts.includes('different') && (
+          <Button size="sm" variant="ghost" className="ml-auto" disabled={disabled} onClick={onMerge}>
+            {plan.extras.length === 1 ? 'Mettre l’autre copie à la corbeille' : 'Mettre les autres copies à la corbeille'}
+          </Button>
+        )}
+      </div>
+      {plan.conflicts.map((conflict) => (
+        <p key={conflict} className="mb-2 flex items-start gap-2 text-sm text-danger">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          <span>À vérifier. {CONFLICT_TEXTS[conflict]}</span>
+        </p>
+      ))}
+      {gains.length > 0 && <p className="mb-3 text-sm text-muted">La copie gardée reprendra des autres : {gains.join(', ')}.</p>}
+      <ul className="scrollbar-thin flex gap-3 overflow-x-auto pb-1">
+        {shown.map((item) => (
+          <CopyCard key={item.id} item={item} preview={preview} keep={item.id === plan.keeper.id} onKeep={() => onKeep(item.id)} onOpen={() => onOpen(item)} />
+        ))}
+        {shown.length < cards.length && (
+          <li className="flex w-[160px] shrink-0 items-center justify-center rounded-xl border border-dashed border-line-strong">
+            <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+              Voir les {cards.length - shown.length} autres
+            </Button>
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+/** Demande la suite de la liste quand le bas de la page approche. */
+function LoadMore({ onVisible }: { onVisible: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useInView(ref);
+  const callback = useRef(onVisible);
+  useEffect(() => {
+    callback.current = onVisible;
+  });
+  useEffect(() => {
+    if (visible) callback.current();
+  }, [visible]);
+  return <div ref={ref} className="h-px" />;
+}
+
+interface Found {
+  groups: DuplicateGroup[];
+  facts: ReadonlyMap<string, CopyFacts>;
+}
+const NOTHING: Found = { groups: [], facts: new Map() };
+
 /**
  * Doublons : la même photo ou vidéo enregistrée plusieurs fois. Une copie est gardée par groupe
- * (choisie d'office, modifiable) ; les autres peuvent aller à la corbeille de MetaMap, d'où on les
- * restaure ou les supprime.
+ * (choisie d'office, modifiable) et reprend ce que les autres ont en plus ; les autres vont à la
+ * corbeille de MetaMap, d'où on les restaure ou les supprime.
  */
-export default function DuplicatesView({ items, favorites, albums, onOpen, onTrash }: DuplicatesViewProps) {
-  const [fingerprints, setFingerprints] = useState<ReadonlyMap<string, string | null> | null>(null);
-  const [progress, setProgress] = useState<Progress>(null);
+export default function DuplicatesView({ items, favorites, albums, places, duplicates, reading, onOpen }: DuplicatesViewProps) {
+  const [found, setFound] = useState<Found>(NOTHING);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [searching, setSearching] = useState(true);
   /** Copie choisie à la main dans un groupe (sinon, celle proposée par MetaMap). */
   const [chosen, setChosen] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [onlyConflicts, setOnlyConflicts] = useState(false);
+  const [shown, setShown] = useState(PAGE);
   const abortRef = useRef<AbortController | null>(null);
   const itemsRef = useRef(items);
   useEffect(() => {
     itemsRef.current = items;
   });
 
-  const analyse = useCallback(async () => {
+  const search = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const candidates = sameSizeCandidates(itemsRef.current).flat();
-    setProgress({ done: 0, total: candidates.length });
-    const result = await fingerprintItems(candidates, { signal: controller.signal, onProgress: (done) => setProgress({ done, total: candidates.length }) });
-    if (abortRef.current !== controller) return;
-    abortRef.current = null;
-    setFingerprints(result);
-    setProgress(null);
+    setSearching(true);
+    setProgress({ done: 0, total: 0 });
+    // Regroupés ici, puis montrés de temps en temps : la page reste fluide avec des milliers de groupes.
+    const groups: DuplicateGroup[] = [];
+    const facts = new Map<string, CopyFacts>();
+    let last = 0;
+    let latest = { done: 0, total: 0 };
+    const show = (force: boolean) => {
+      if (abortRef.current !== controller || (!force && Date.now() - last < REFRESH_MS)) return;
+      last = Date.now();
+      setProgress(latest);
+      setFound({ groups: [...groups].sort(byWastedBytes), facts: new Map(facts) });
+    };
+    try {
+      await searchDuplicates(itemsRef.current, {
+        signal: controller.signal,
+        onProgress: (done, total) => {
+          latest = { done, total };
+          show(false);
+        },
+        onFound: (more, moreFacts) => {
+          groups.push(...more);
+          for (const [id, fact] of moreFacts) facts.set(id, fact);
+        },
+      });
+    } catch (error) {
+      console.error('Recherche des doublons interrompue', error);
+    }
+    show(true);
+    if (abortRef.current === controller) setSearching(false);
   }, []);
 
   useEffect(() => {
     // Recherche lancée à l'ouverture de la page (les fichiers déjà comparés ne sont pas relus).
-    queueMicrotask(() => void analyse());
-    return () => abortRef.current?.abort();
-  }, [analyse]);
+    queueMicrotask(() => void search());
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [search]);
 
-  // Les groupes suivent la bibliothèque : une copie mise à la corbeille en sort aussitôt.
-  const groups = useMemo(() => (fingerprints ? groupByFingerprint(sameSizeCandidates(items), fingerprints) : []), [items, fingerprints]);
+  const { status, different, merge, stop } = duplicates;
+  const albumsOf = useMemo(() => albumsByItem(albums), [albums]);
   const severalVolumes = useMemo(() => onSeveralVolumes(items), [items]);
-  const inAlbums = useMemo(() => new Set(albums.flatMap((album) => album.mediaIds)), [albums]);
-  const keeperOf = useCallback(
-    (group: DuplicateGroup) => {
+  // Les groupes suivent la bibliothèque : une copie mise à la corbeille en sort aussitôt.
+  const groups = useMemo(() => currentGroups(found.groups, items), [found.groups, items]);
+  const planned = useMemo(() => {
+    const hasCompanions = (id: string) => (found.facts.get(id)?.companions.length ?? 0) > 0;
+    const context = { favorites, albums: albumsOf, places, facts: found.facts, different, desktop: isDesktopApp, now: new Date() };
+    return groups.map((group) => {
       const picked = chosen.get(group.key);
-      return group.items.find((item) => item.id === picked) ?? pickKeeper(group, { favorites, inAlbums });
-    },
-    [chosen, favorites, inAlbums],
-  );
-  const extraIds = (group: DuplicateGroup) => {
-    const keeper = keeperOf(group);
-    return group.items.filter((item) => item.id !== keeper.id).map((item) => item.id);
-  };
-  const extraCount = groups.reduce((sum, group) => sum + group.items.length - 1, 0);
-  const extraBytes = groups.reduce((sum, group) => sum + wastedBytes(group), 0);
+      const keeper = group.items.find((item) => item.id === picked) ?? pickKeeper(group, hasCompanions);
+      return { group, plan: planMerge(group, keeper, context) };
+    });
+  }, [albumsOf, chosen, different, favorites, found.facts, groups, places]);
 
-  if (progress) {
+  const toCheck = planned.filter(({ plan }) => plan.conflicts.length > 0);
+  const safe = planned.filter(({ plan }) => plan.conflicts.length === 0);
+  const extraCount = safe.reduce((sum, { plan }) => sum + plan.extras.length, 0);
+  const extraBytes = safe.reduce((sum, { group }) => sum + wastedBytes(group), 0);
+  const jobOf = (plan: MergePlan): MergeJob => ({ plan, before: found.facts.get(plan.keeper.id)?.details ?? null });
+  const blocked = reading || status !== null;
+  const stopped = !searching && progress.done < progress.total;
+  const listed = onlyConflicts && toCheck.length > 0 ? toCheck : planned;
+
+  const relaunch = () => {
+    forgetFacts();
+    void search();
+  };
+
+  if (planned.length === 0 && searching) {
     return (
       <div className="mx-auto flex max-w-md flex-col items-center px-6 py-24 text-center">
         <Loader2 className="mb-4 size-8 animate-spin text-accent" />
         <h2 className="font-display text-xl font-semibold tracking-tight">Recherche des doublons…</h2>
         <p className="mt-2 text-muted tabular-nums">
-          {progress.total === 0 ? 'Préparation…' : `Comparaison du contenu : ${progress.done.toLocaleString('fr-FR')} fichier${progress.done > 1 ? 's' : ''} sur ${progress.total.toLocaleString('fr-FR')}`}
+          {progress.total === 0 ? 'Préparation…' : `${formatCount(progress.done, 'fichier comparé', 'fichiers comparés')} sur ${progress.total.toLocaleString('fr-FR')}`}
         </p>
-        <div className="mt-4 h-1.5 w-64 overflow-hidden rounded-full bg-surface-3">
-          <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
-        </div>
         <Button variant="ghost" className="mt-5" onClick={() => abortRef.current?.abort()}>
           Arrêter
         </Button>
@@ -122,75 +243,89 @@ export default function DuplicatesView({ items, favorites, albums, onOpen, onTra
     );
   }
 
-  if (!fingerprints) return null;
-
-  if (groups.length === 0) {
+  if (planned.length === 0) {
     return (
       <EmptyView
         icon={<CopyCheck />}
-        title="Aucun doublon"
+        title={stopped ? 'Recherche arrêtée' : 'Aucun doublon'}
         action={
-          <Button icon={<RefreshCw className="size-4" />} onClick={() => void analyse()}>
-            Relancer la recherche
+          <Button icon={<RefreshCw className="size-4" />} onClick={relaunch}>
+            {stopped ? 'Reprendre la recherche' : 'Relancer la recherche'}
           </Button>
         }
       >
-        {severalVolumes
-          ? 'Aucun disque ne contient deux fois la même photo. Les copies gardées sur un autre disque ne comptent pas : elles servent de sauvegarde.'
-          : `Les ${items.length.toLocaleString('fr-FR')} photos et vidéos affichées sont toutes différentes.`}
+        {stopped
+          ? `Aucun doublon parmi les ${progress.done.toLocaleString('fr-FR')} fichiers déjà comparés, sur ${progress.total.toLocaleString('fr-FR')}.`
+          : severalVolumes
+            ? 'Aucun disque ne contient deux fois la même photo. Les copies gardées sur un autre disque ne comptent pas : elles servent de sauvegarde.'
+            : `Les ${items.length.toLocaleString('fr-FR')} photos et vidéos affichées sont toutes différentes.`}
       </EmptyView>
     );
   }
 
   return (
     <div className="px-4 pt-2 pb-16 sm:px-6">
-      <div className="sticky top-16 z-10 -mx-4 mb-6 flex flex-wrap items-center gap-3 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
-        <div className="min-w-0 flex-1">
-          <p className="font-medium">
-            {formatCount(groups.length, 'groupe')} de doublons : {formatCount(extraCount, 'copie')} en trop, {formatBytes(extraBytes)}
-          </p>
-          <p className="text-sm text-muted">
-            Fichiers identiques octet pour octet, quel que soit leur nom ou leur dossier.
-            {severalVolumes && ' Chaque disque est comparé à part : les copies gardées sur un autre disque ne sont pas touchées.'}
-          </p>
+      <div className="sticky top-[65px] z-10 -mx-4 mb-6 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-medium" aria-live="polite">
+              {extraCount > 0 ? `${formatCount(extraCount, 'copie')} en trop, ${formatBytes(extraBytes)}` : 'Aucune copie à mettre à la corbeille d’office'}
+              {toCheck.length > 0 && ` et ${formatCount(toCheck.length, 'groupe')} à vérifier`}
+            </p>
+            <p className="text-sm text-muted tabular-nums">
+              {status
+                ? `Vérification et mise à la corbeille : ${status.done.toLocaleString('fr-FR')} sur ${status.total.toLocaleString('fr-FR')}`
+                : searching
+                  ? `Recherche en cours : ${formatCount(progress.done, 'fichier comparé', 'fichiers comparés')} sur ${progress.total.toLocaleString('fr-FR')}`
+                  : stopped
+                    ? `Recherche arrêtée : ${formatCount(progress.done, 'fichier comparé', 'fichiers comparés')} sur ${progress.total.toLocaleString('fr-FR')}.`
+                    : reading
+                      ? 'Un dossier est en cours de lecture : la mise à la corbeille sera possible à la fin.'
+                      : `Fichiers au contenu identique. Celui qu’on garde reprend ${isDesktopApp ? 'favori, albums, lieu ajouté et la plus ancienne date' : 'favori, albums et lieu ajouté'}.`}
+              {!status && !searching && severalVolumes && ' Les copies gardées sur un autre disque ne sont pas touchées.'}
+            </p>
+          </div>
+          {toCheck.length > 0 && (
+            <Button variant="ghost" aria-pressed={onlyConflicts} onClick={() => setOnlyConflicts((value) => !value)}>
+              {onlyConflicts ? 'Tout afficher' : 'Voir les groupes à vérifier'}
+            </Button>
+          )}
+          {searching || status ? (
+            <Button variant="ghost" onClick={status ? stop : () => abortRef.current?.abort()}>
+              Arrêter
+            </Button>
+          ) : (
+            <Button variant="ghost" icon={<RefreshCw className="size-4" />} onClick={relaunch}>
+              {stopped ? 'Reprendre' : 'Relancer'}
+            </Button>
+          )}
+          {extraCount > 0 && (
+            <Button variant="primary" icon={<Trash2 className="size-4" />} disabled={blocked || searching} onClick={() => void merge(safe.map(({ plan }) => jobOf(plan)))}>
+              {extraCount === 1 ? 'Mettre la copie en trop à la corbeille' : `Mettre les ${extraCount.toLocaleString('fr-FR')} copies en trop à la corbeille`}
+            </Button>
+          )}
         </div>
-        <Button variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void analyse()}>
-          Relancer
-        </Button>
-        <Button variant="primary" icon={<Trash2 className="size-4" />} onClick={() => onTrash(groups.flatMap(extraIds))}>
-          {extraCount === 1 ? 'Mettre la copie en trop à la corbeille' : `Mettre les ${extraCount.toLocaleString('fr-FR')} copies en trop à la corbeille`}
-        </Button>
+        {(status ?? (searching ? progress : null)) && (
+          <div className="mt-3 h-1 overflow-hidden rounded-full bg-surface-3">
+            <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${((status ?? progress).done / Math.max(1, (status ?? progress).total)) * 100}%` }} />
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col gap-8">
-        {groups.map((group) => {
-          const keeper = keeperOf(group);
-          return (
-            <section key={group.key} aria-label={`Doublons de ${keeper.name}`}>
-              <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h3 className="font-display text-lg font-semibold tracking-tight">{keeper.name}</h3>
-                <span className="text-sm text-muted">
-                  {group.items.length} copies de {formatBytes(group.items[0].size)}
-                </span>
-                <Button size="sm" variant="ghost" className="ml-auto" onClick={() => onTrash(extraIds(group))}>
-                  {group.items.length === 2 ? 'Mettre l’autre copie à la corbeille' : 'Mettre les autres copies à la corbeille'}
-                </Button>
-              </div>
-              <ul className="scrollbar-thin flex gap-3 overflow-x-auto pb-1">
-                {group.items.map((item) => (
-                  <CopyCard
-                    key={item.id}
-                    item={item}
-                    keep={item.id === keeper.id}
-                    onKeep={() => setChosen((previous) => new Map(previous).set(group.key, item.id))}
-                    onOpen={() => onOpen(group.items, item)}
-                  />
-                ))}
-              </ul>
-            </section>
-          );
-        })}
+        {listed.slice(0, shown).map(({ group, plan }) => (
+          <GroupSection
+            key={group.key}
+            group={group}
+            plan={plan}
+            disabled={blocked}
+            onKeep={(id) => setChosen((previous) => new Map(previous).set(group.key, id))}
+            onMerge={() => void merge([jobOf(plan)])}
+            onOpen={(item) => onOpen(group.items, item)}
+          />
+        ))}
       </div>
+      {shown < listed.length && <LoadMore key={shown} onVisible={() => setShown((count) => count + PAGE)} />}
     </div>
   );
 }

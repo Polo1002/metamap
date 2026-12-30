@@ -115,7 +115,7 @@ fn writing(error: io::Error) -> Failed {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-mod details {
+pub(crate) mod details {
     use std::ffi::{CStr, CString};
     use std::fs::{File, FileTimes, Metadata};
     use std::io;
@@ -284,21 +284,58 @@ mod details {
         let Ok(names) = marks(&from) else {
             return true;
         };
-        names.iter().all(|name| {
-            mark(&from, name).is_ok_and(|value| {
-                // SAFETY : tampon et chaînes C valides pendant l'appel.
-                let set = unsafe {
-                    let bytes = value.as_ptr().cast();
-                    libc::setxattr(to.as_ptr(), name.as_ptr(), bytes, value.len(), 0, 0)
-                };
-                set == 0
-            })
-        })
+        names
+            .iter()
+            .all(|name| mark(&from, name).is_ok_and(|value| write_mark(&to, name, &value).is_ok()))
+    }
+
+    fn write_mark(path: &CStr, name: &CStr, value: &[u8]) -> io::Result<()> {
+        // SAFETY : tampon et chaînes C valides pendant l'appel.
+        let set = unsafe {
+            let bytes = value.as_ptr().cast();
+            libc::setxattr(path.as_ptr(), name.as_ptr(), bytes, value.len(), 0, 0)
+        };
+        match set {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// Étiquettes d'un fichier : noms et valeurs. Aucune sur un disque qui n'en garde pas.
+    pub fn all_marks(path: &Path) -> Vec<(String, Vec<u8>)> {
+        let Ok(path) = c_path(path) else {
+            return Vec::new();
+        };
+        marks(&path)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|name| Some((name.to_str().ok()?.to_owned(), mark(&path, name).ok()?)))
+            .collect()
+    }
+
+    pub fn copy_mark(from: &Path, to: &Path, name: &str) -> io::Result<()> {
+        let name = CString::new(name).map_err(io::Error::other)?;
+        write_mark(&c_path(to)?, &name, &mark(&c_path(from)?, &name)?)
+    }
+
+    pub fn remove_mark(path: &Path, name: &str) -> io::Result<()> {
+        let (path, name) = (c_path(path)?, CString::new(name).map_err(io::Error::other)?);
+        // SAFETY : chaînes C valides pendant l'appel.
+        match unsafe { libc::removexattr(path.as_ptr(), name.as_ptr(), 0) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_mark(path: &Path, name: &str, value: &[u8]) -> io::Result<()> {
+        let name = CString::new(name).map_err(io::Error::other)?;
+        write_mark(&c_path(path)?, &name, value)
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-mod details {
+pub(crate) mod details {
     use std::fs::{File, FileTimes, Metadata};
     use std::io;
     use std::path::Path;
@@ -330,6 +367,15 @@ mod details {
     pub fn copy_marks(_from: &Path, _to: &Path) -> bool {
         true
     }
+    pub fn all_marks(_path: &Path) -> Vec<(String, Vec<u8>)> {
+        Vec::new()
+    }
+    pub fn copy_mark(_from: &Path, _to: &Path, _name: &str) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn remove_mark(_path: &Path, _name: &str) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn close_to(wanted: io::Result<SystemTime>, found: io::Result<SystemTime>) -> bool {
@@ -352,11 +398,16 @@ pub fn keep_dates(path: &Path, original: &Metadata) -> bool {
     let Ok(modified) = original.modified() else {
         return false;
     };
+    set_dates(path, modified, original.created().ok())
+}
+
+/// Date un fichier. Vrai si le disque a bien gardé les dates demandées.
+pub fn set_dates(path: &Path, modified: SystemTime, created: Option<SystemTime>) -> bool {
     let times = FileTimes::new().set_modified(modified);
     let Ok(file) = OpenOptions::new().write(true).open(path) else {
         return false;
     };
-    let with_creation = original.created().is_ok_and(|created| {
+    let with_creation = created.is_some_and(|created| {
         file.set_times(details::with_created(times, created))
             .is_ok()
     });
@@ -364,7 +415,11 @@ pub fn keep_dates(path: &Path, original: &Metadata) -> bool {
         let _ = file.set_times(times);
     }
     drop(file);
-    fs::metadata(path).is_ok_and(|kept| same_dates(original, &kept))
+    fs::metadata(path).is_ok_and(|kept| {
+        close_to(Ok(modified), kept.modified())
+            && (cfg!(not(target_os = "macos"))
+                || created.is_none_or(|created| close_to(Ok(created), kept.created())))
+    })
 }
 
 // ---------------------------------------------------------------------------

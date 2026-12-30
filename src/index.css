@@ -269,7 +269,10 @@ input[type="range"].range::-moz-range-thumb {
   box-shadow: 0 0 0 6px rgb(217 69 43 / 0.25);
 }
 
-/* Pendant un glisser de vignettes ou une sélection au rectangle : pas de sélection de texte. */
+/*
+ * Pendant un glisser de vignettes, une sélection au rectangle ou un glissement sur la frise : pas de
+ * sélection de texte. Safari (donc l'application Mac) en commence une dès que la souris sort de la frise.
+ */
 .is-dragging-tiles,
 .is-dragging-tiles * {
   cursor: grabbing !important;
@@ -277,6 +280,8 @@ input[type="range"].range::-moz-range-thumb {
 }
 
 .is-marquee,
-.is-marquee * {
+.is-marquee *,
+.is-scrubbing,
+.is-scrubbing * {
   user-select: none;
 }

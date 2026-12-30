@@ -27,6 +27,7 @@ const BASE = process.env.E2E_BASE ?? '/';
 const URL = `http://localhost:${PORT}${BASE}`;
 const BROWSER = process.env.E2E_BROWSER ?? 'chromium';
 const CAPTURES = process.env.E2E_CAPTURES;
+const VIEWPORT = { width: 1440, height: 900 };
 
 // ---------------------------------------------------------------------------
 // Bibliothèque d'essai
@@ -151,7 +152,7 @@ before(async () => {
   server = spawn(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(PORT), '--strictPort', '--base', BASE], { cwd: ROOT, stdio: 'ignore' });
   await waitForServer();
   browser = await playwright[BROWSER].launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, locale: 'fr-FR', timezoneId: 'Europe/Paris' });
+  const context = await browser.newContext({ viewport: VIEWPORT, acceptDownloads: true, locale: 'fr-FR', timezoneId: 'Europe/Paris' });
   // Ni fonds de carte ni noms de lieux en ligne : l'essai ne dépend pas d'Internet.
   await context.route(/openstreetmap\.(org|fr)/, (route) => route.abort());
   page = await context.newPage();
@@ -268,7 +269,7 @@ test('parcours de la version web', async (t) => {
 
   await t.test('trouve la copie exacte et la met à la corbeille', async () => {
     await navButton('Doublons').click();
-    await page.getByText('1 groupe de doublons', { exact: false }).waitFor({ timeout: 30_000 });
+    await page.getByText('1 copie en trop', { exact: false }).waitFor({ timeout: 30_000 });
     // La copie au nom « (1) » est proposée à la corbeille, l'original est gardé.
     const section = page.getByRole('region', { name: 'Doublons de IMG_0001.jpg' });
     await section.getByText('Gardée').waitFor();
@@ -338,6 +339,19 @@ test('parcours de la version web', async (t) => {
     await place.waitFor({ state: 'detached' });
     await page.locator('.photo-pin', { hasText: '2' }).click();
     await place.getByRole('heading', { name: 'Décembre 2023' }).waitFor();
+
+    // La bande du mois s'arrête tout en haut du panneau, et la fenêtre elle-même ne défile pas.
+    await page.setViewportSize({ width: 900, height: 300 });
+    const gap = await place.locator('.overflow-y-auto').evaluate(async (panel) => {
+      panel.scrollTop = 60;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const band = panel.querySelector('[data-group-title="stuck"]');
+      return { scrolled: panel.scrollTop, gap: band && band.getBoundingClientRect().top - panel.getBoundingClientRect().top };
+    });
+    assert.ok(gap.scrolled > 30, 'le panneau doit défiler pour cet essai');
+    assert.equal(gap.gap, 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight), 0);
+    await page.setViewportSize(VIEWPORT);
   });
 
   await t.test('range les onglets en les faisant glisser, ou au clavier', async () => {
@@ -384,6 +398,41 @@ test('parcours de la version web', async (t) => {
     await other.goto(URL);
     await other.locator('input[type=file][webkitdirectory]').setInputFiles(many);
     await other.getByRole('slider', { name: 'Frise chronologique' }).waitFor({ timeout: 30_000 });
+
+    // Glisser sur la frise, même quand la souris en sort, ne sélectionne ni les textes ni les photos.
+    const rail = await other.getByRole('slider', { name: 'Frise chronologique' }).boundingBox();
+    await other.mouse.move(rail.x + 40, rail.y + 60);
+    await other.mouse.down();
+    await other.mouse.move(700, 600, { steps: 10 });
+    await other.mouse.move(500, 20, { steps: 10 });
+    await other.mouse.up();
+    assert.equal(await other.evaluate(() => getSelection().toString()), '');
+    assert.equal(await other.evaluate(() => document.documentElement.classList.contains('is-scrubbing')), false);
+
+    // Le titre suivant pousse la bande du mois en cours : les deux ne se recouvrent jamais.
+    await other.getByRole('slider', { name: 'Frise chronologique' }).focus();
+    await other.keyboard.press('Home');
+    await other.keyboard.press('ArrowDown');
+    await other.waitForTimeout(200);
+    const bands = await other.evaluate(async () => {
+      const titles = () => [...document.querySelectorAll('[data-group-title]')].map((band) => band.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      const second = window.scrollY;
+      const result = [];
+      for (const delta of [-60, -30, 0, 30]) {
+        window.scrollTo(0, second + delta);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const near = titles().filter((band) => band.bottom > 65 && band.top < 200);
+        result.push({ delta, top: Math.round(near[0].top - 65), overlap: near.length > 1 && near[0].bottom > near[1].top + 1 });
+      }
+      return result;
+    });
+    assert.deepEqual(bands, [
+      { delta: -60, top: 0, overlap: false },
+      { delta: -30, top: -18, overlap: false },
+      { delta: 0, top: 0, overlap: false },
+      { delta: 30, top: 0, overlap: false },
+    ]);
+
     const hidden = () => other.evaluate(() => document.documentElement.classList.contains('has-timeline'));
     assert.equal(await hidden(), true);
     await other.locator('aside[aria-label="Navigation"] button', { hasText: 'Réglages' }).click();

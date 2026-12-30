@@ -1,4 +1,5 @@
 import type { MediaItem } from '../../types';
+import { dayKey, isPlausibleMoment } from '../clocks';
 import { basename, dirname, isUnder } from '../paths';
 import { nearCity, nearestCity, type CityIndex } from '../places';
 import { companionFamily, dateFromName, familyOf, fold, isCompanion, isFolderFile, isPhotoOrVideo, safeFolderText } from './fileNames';
@@ -81,8 +82,6 @@ export interface OrganizeInput {
   now?: Date;
 }
 
-const pad = (value: number) => String(value).padStart(2, '0');
-const dayKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const joinRel = (rel: string, name: string) => (rel ? `${rel}/${name}` : name);
 
 /** Dossiers créés par un appareil, un téléphone ou une sauvegarde : leur nom ne dit rien des photos. */
@@ -116,13 +115,6 @@ export const isAlreadySorted = (rel: string) => rel.split('/').some((name) => is
 /** « 2026/2026-07-15 Anniversaire » : jour déjà rangé, par MetaMap ou à la main. */
 const DAY_FOLDER = /^(\d{4})\/(\1-\d{2}-\d{2}) (.+)$/;
 
-/** Premiers jours connus des horloges qui n'ont jamais été réglées (ou dont la pile est vide). */
-const UNSET_CLOCKS = new Set(['1904-01-01', '1970-01-01', '1980-01-01', '2000-01-01', '2001-01-01']);
-
-function isPlausible(date: Date, now: Date): boolean {
-  return Number.isFinite(date.getTime()) && date.getFullYear() >= 1900 && !UNSET_CLOCKS.has(dayKey(date)) && date.getTime() <= now.getTime() + SAME_SHOT_MS;
-}
-
 interface Shot {
   dir: string;
   files: string[];
@@ -134,7 +126,7 @@ interface Shot {
 function dateOf(files: readonly string[], items: ReadonlyMap<string, MediaItem>, localDate: (file: string, item: MediaItem) => Date, now: Date): Date | 'differ' | null {
   const captured = files.flatMap((file) => {
     const item = items.get(file);
-    return item?.hasCaptureDate && isPlausible(item.date, now) ? [{ kind: item.kind, date: localDate(file, item) }] : [];
+    return item?.hasCaptureDate && isPlausibleMoment(item.date, now) ? [{ kind: item.kind, date: localDate(file, item) }] : [];
   });
   if (captured.length > 0) {
     const times = captured.map(({ date }) => date.getTime());
