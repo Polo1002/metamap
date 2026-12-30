@@ -13,6 +13,7 @@ import { Badge } from './Gallery';
 import { Button } from './ui/Button';
 import { Segmented } from './ui/Segmented';
 import { Switch } from './ui/Switch';
+import { AnalysisSettings } from './settings/AnalysisSettings';
 import { BackupSettings } from './settings/BackupSettings';
 import { NavOrder } from './settings/NavOrder';
 import { Section, SettingRow } from './settings/parts';
@@ -224,6 +225,15 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
           </Button>
         </div>
       </Section>
+
+      {isDesktopApp && (
+        <Section
+          title="Analyse des photos"
+          description="Ce que montrent vos photos et le texte qu’on y lit, pour bientôt les chercher par leur contenu. Tout se passe sur ce Mac : rien n’est envoyé, et vos fichiers sont seulement lus."
+        >
+          <AnalysisSettings enabled={settings.analysis} onChange={(analysis) => set({ analysis })} />
+        </Section>
+      )}
 
       <Section
         title="Données"

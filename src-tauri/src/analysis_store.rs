@@ -1,0 +1,699 @@
+//! Résultats de l'analyse des photos, gardés d'une session à l'autre dans une base SQLite (celui
+//! de macOS) : ~/Library/Application Support/<identifiant>/analyse.sqlite.
+//!
+//! Tout peut être refait à partir des photos : ce fichier n'entre ni dans les sauvegardes de la
+//! bibliothèque ni dans les exports, et une base illisible est simplement recommencée.
+
+use crate::vision::Findings;
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// À augmenter quand l'analyse change assez pour revoir toutes les photos.
+const ANALYSIS_VERSION: i64 = 1;
+/// À augmenter quand les tables changent.
+const SCHEMA_VERSION: i64 = 1;
+/// Une photo qui a fait tomber MetaMap ce nombre de fois n'est plus analysée.
+const MAX_ATTEMPTS: i64 = 2;
+/// Lectures de texte ratées au bout desquelles on n'insiste plus pour une photo.
+const MAX_TEXT_FAILURES: i64 = 3;
+const MARK_BYTES: u64 = 64 * 1024;
+
+const SCHEMA: &str = "
+CREATE TABLE photos (
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL,
+  modified INTEGER NOT NULL,
+  -- 0 : à revoir, le texte n'a pas pu être lu.
+  version INTEGER NOT NULL,
+  text_failures INTEGER NOT NULL DEFAULT 0,
+  mark BLOB NOT NULL,
+  readable INTEGER NOT NULL,
+  beauty REAL,
+  utility INTEGER,
+  sharpness REAL
+);
+CREATE INDEX photos_by_size ON photos(size);
+CREATE TABLE contents (
+  id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+  labels TEXT NOT NULL,
+  faces TEXT NOT NULL,
+  codes TEXT NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE TABLE prints (
+  id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+  vector BLOB NOT NULL
+);
+CREATE TABLE attempts (path TEXT PRIMARY KEY, count INTEGER NOT NULL);
+";
+
+/// État d'un fichier : s'il n'a pas changé, l'analyse reste valable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileState {
+    pub size: i64,
+    pub modified: i64,
+}
+
+/// Signature rapide du contenu : début, fin et taille du fichier. Elle retrouve une photo déplacée,
+/// renommée ou copiée sans la relire en entier.
+pub type Mark = [u8; 16];
+
+pub fn mark_of(path: &Path) -> std::io::Result<Mark> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_le_bytes());
+    let mut buffer = Vec::new();
+    (&mut file).take(MARK_BYTES).read_to_end(&mut buffer)?;
+    hasher.update(&buffer);
+    if size > MARK_BYTES {
+        file.seek(SeekFrom::Start(
+            size.saturating_sub(MARK_BYTES).max(MARK_BYTES),
+        ))?;
+        buffer.clear();
+        file.take(MARK_BYTES).read_to_end(&mut buffer)?;
+        hasher.update(&buffer);
+    }
+    let mut mark = Mark::default();
+    mark.copy_from_slice(&hasher.finalize()[..16]);
+    Ok(mark)
+}
+
+/// Empreinte rangée en entiers de 16 bits : moitié moins de place, sans différence mesurable.
+fn pack(print: &[f32]) -> Vec<u8> {
+    print
+        .iter()
+        .flat_map(|value| ((value.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())
+        .collect()
+}
+
+pub struct Store {
+    connection: Connection,
+    path: PathBuf,
+    version: i64,
+}
+
+impl Store {
+    /// Ouvre la base ; si elle est abîmée ou d'un autre format, en commence une neuve.
+    /// `engine` : version de Vision sur ce Mac.
+    pub fn open(path: &Path, engine: i64) -> rusqlite::Result<Self> {
+        let connection = match Self::connect(path) {
+            Ok(connection) => connection,
+            Err(error) if is_damaged(&error) => {
+                remove_files(path);
+                Self::connect(path)?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            connection,
+            path: path.to_path_buf(),
+            version: ANALYSIS_VERSION * 1000 + engine,
+        })
+    }
+
+    fn connect(path: &Path) -> rusqlite::Result<Connection> {
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
+        )?;
+        let schema: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if schema != SCHEMA_VERSION {
+            connection.execute_batch(&format!(
+                "BEGIN; DROP TABLE IF EXISTS prints; DROP TABLE IF EXISTS contents;
+                 DROP TABLE IF EXISTS photos; DROP TABLE IF EXISTS attempts;
+                 {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
+        }
+        Ok(connection)
+    }
+
+    /// Photos déjà vues par cette version de l'analyse, et l'état de leur fichier à ce moment-là.
+    pub fn known(&self) -> rusqlite::Result<HashMap<String, FileState>> {
+        self.connection
+            .prepare("SELECT path, size, modified FROM photos WHERE version = ?1")?
+            .query_map([self.version], |row| {
+                Ok((
+                    row.get(0)?,
+                    FileState {
+                        size: row.get(1)?,
+                        modified: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect()
+    }
+
+    pub fn is_fresh(&self, path: &str, state: FileState) -> rusqlite::Result<bool> {
+        self.connection
+            .prepare(
+                "SELECT 1 FROM photos WHERE path = ?1 AND size = ?2 AND modified = ?3 AND version = ?4",
+            )?
+            .exists(params![path, state.size, state.modified, self.version])
+    }
+
+    /// Un autre fichier analysé fait-il la même taille ? Sinon, inutile de calculer la signature.
+    pub fn has_size(&self, size: i64) -> rusqlite::Result<bool> {
+        self.connection
+            .prepare("SELECT 1 FROM photos WHERE size = ?1 AND version = ?2")?
+            .exists(params![size, self.version])
+    }
+
+    /// Reprend l'analyse du même contenu vu à un autre endroit : photo déplacée, renommée, copiée,
+    /// ou dont seule la date a changé. Rend vrai si c'est fait.
+    pub fn adopt(&mut self, path: &str, state: FileState, mark: &Mark) -> rusqlite::Result<bool> {
+        let version = self.version;
+        let transaction = self.connection.transaction()?;
+        let twin: Option<(i64, String)> = transaction
+            .query_row(
+                "SELECT id, path FROM photos WHERE size = ?1 AND mark = ?2 AND version = ?3
+                 ORDER BY path = ?4 DESC LIMIT 1",
+                params![state.size, mark.as_slice(), version, path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, old_path)) = twin else {
+            return Ok(false);
+        };
+        let moved = old_path != path
+            && matches!(fs::symlink_metadata(&old_path), Err(error) if error.kind() == ErrorKind::NotFound);
+        if old_path == path || moved {
+            transaction.execute(
+                "DELETE FROM photos WHERE path = ?1 AND id <> ?2",
+                params![path, id],
+            )?;
+            transaction.execute(
+                "UPDATE photos SET path = ?1, modified = ?2 WHERE id = ?3",
+                params![path, state.modified, id],
+            )?;
+        } else {
+            transaction.execute("DELETE FROM photos WHERE path = ?1", [path])?;
+            transaction.execute(
+                "INSERT INTO photos (path, size, modified, version, mark, readable, beauty, utility, sharpness)
+                 SELECT ?1, size, ?2, version, mark, readable, beauty, utility, sharpness
+                 FROM photos WHERE id = ?3",
+                params![path, state.modified, id],
+            )?;
+            let copy = transaction.last_insert_rowid();
+            transaction.execute(
+                "INSERT INTO contents SELECT ?1, labels, faces, codes, text FROM contents WHERE id = ?2",
+                params![copy, id],
+            )?;
+            transaction.execute(
+                "INSERT INTO prints SELECT ?1, vector FROM prints WHERE id = ?2",
+                params![copy, id],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Range ce qui a été trouvé ; `None` : fichier que macOS ne sait pas ouvrir. Rend faux si le
+    /// texte n'a pas pu être lu : le reste est gardé, et la photo sera revue au prochain passage.
+    pub fn save(
+        &mut self,
+        path: &str,
+        state: FileState,
+        mark: &Mark,
+        found: Option<&Findings>,
+    ) -> rusqlite::Result<bool> {
+        let json = |value: serde_json::Result<String>| value.unwrap_or_else(|_| "[]".into());
+        let transaction = self.connection.transaction()?;
+        let text_failures = if found.is_some_and(|found| found.text.is_none()) {
+            let before: Option<i64> = transaction
+                .query_row(
+                    "SELECT text_failures FROM photos WHERE path = ?1 AND mark = ?2",
+                    params![path, mark.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            before.unwrap_or(0) + 1
+        } else {
+            0
+        };
+        let complete = text_failures == 0 || text_failures >= MAX_TEXT_FAILURES;
+        transaction.execute("DELETE FROM photos WHERE path = ?1", [path])?;
+        transaction.execute("DELETE FROM attempts WHERE path = ?1", [path])?;
+        transaction.execute(
+            "INSERT INTO photos (path, size, modified, version, mark, readable, beauty, utility, sharpness, text_failures)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                path,
+                state.size,
+                state.modified,
+                if complete { self.version } else { 0 },
+                mark.as_slice(),
+                found.is_some(),
+                found.and_then(|found| found.beauty),
+                found.and_then(|found| found.utility),
+                found.map(|found| found.sharpness),
+                text_failures,
+            ],
+        )?;
+        if let Some(found) = found {
+            let id = transaction.last_insert_rowid();
+            transaction.execute(
+                "INSERT INTO contents (id, labels, faces, codes, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id,
+                    json(serde_json::to_string(&found.labels)),
+                    json(serde_json::to_string(&found.faces)),
+                    json(serde_json::to_string(&found.codes)),
+                    found.text.as_deref().unwrap_or_default(),
+                ],
+            )?;
+            if !found.print.is_empty() {
+                transaction.execute(
+                    "INSERT INTO prints (id, vector) VALUES (?1, ?2)",
+                    params![id, pack(&found.print)],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(complete)
+    }
+
+    /// À appeler juste avant d'analyser : si MetaMap tombe pendant ce travail, la trace reste.
+    /// Rend faux si cette photo l'a déjà fait tomber trop souvent.
+    pub fn begin(&self, path: &str) -> rusqlite::Result<bool> {
+        let count: i64 = self
+            .connection
+            .prepare("SELECT count FROM attempts WHERE path = ?1")?
+            .query_row([path], |row| row.get(0))
+            .optional()?
+            .unwrap_or(0);
+        if count >= MAX_ATTEMPTS {
+            return Ok(false);
+        }
+        self.connection
+            .prepare(
+                "INSERT INTO attempts (path, count) VALUES (?1, 1)
+                 ON CONFLICT(path) DO UPDATE SET count = count + 1",
+            )?
+            .execute([path])?;
+        Ok(true)
+    }
+
+    /// Travail abandonné sans accident (Vision indisponible, analyse mise en pause).
+    pub fn cancel(&self, path: &str) -> rusqlite::Result<()> {
+        self.connection
+            .prepare("UPDATE attempts SET count = count - 1 WHERE path = ?1 AND count > 0")?
+            .execute([path])?;
+        Ok(())
+    }
+
+    /// Fermeture normale : les analyses en cours ne sont pas des accidents.
+    pub fn close_attempts(&self) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "DELETE FROM attempts WHERE count < ?1",
+            params![MAX_ATTEMPTS],
+        )?;
+        Ok(())
+    }
+
+    /// Oublie les photos qui n'existent plus, dans les dossiers présents à cet instant. Un disque
+    /// débranché ne fait rien perdre : son dossier n'est pas là, donc rien n'est jugé absent.
+    pub fn forget_missing(
+        &mut self,
+        listed: &HashSet<String>,
+        roots: &[PathBuf],
+    ) -> rusqlite::Result<usize> {
+        let present: Vec<&PathBuf> = roots.iter().filter(|root| root.is_dir()).collect();
+        let paths: Vec<String> = self
+            .connection
+            .prepare("SELECT path FROM photos")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let missing: Vec<String> = paths
+            .into_iter()
+            .filter(|path| !listed.contains(path))
+            .filter(|path| present.iter().any(|root| Path::new(path).starts_with(root)))
+            .filter(|path| {
+                matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+            })
+            .collect();
+        // Le dossier a pu être débranché pendant la vérification.
+        if present.iter().any(|root| !root.is_dir()) {
+            return Ok(0);
+        }
+        let transaction = self.connection.transaction()?;
+        for path in &missing {
+            transaction.execute("DELETE FROM photos WHERE path = ?1", [path])?;
+            transaction.execute("DELETE FROM attempts WHERE path = ?1", [path])?;
+        }
+        transaction.commit()?;
+        Ok(missing.len())
+    }
+
+    /// Place occupée sur le disque.
+    pub fn bytes(&self) -> u64 {
+        files_of(&self.path)
+            .iter()
+            .filter_map(|path| fs::metadata(path).ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    }
+
+    /// (photos analysées, fichiers illisibles)
+    pub fn counts(&self) -> rusqlite::Result<(i64, i64)> {
+        self.connection.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE readable = 0) FROM photos",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// Efface toute l'analyse, fichiers compris.
+    pub fn erase(self) -> std::io::Result<()> {
+        let path = self.path.clone();
+        drop(self);
+        remove_files(&path);
+        if files_of(&path).iter().any(|path| path.exists()) {
+            return Err(std::io::Error::other("la base est encore là"));
+        }
+        Ok(())
+    }
+}
+
+fn files_of(path: &Path) -> [PathBuf; 3] {
+    ["", "-wal", "-shm"].map(|suffix| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    })
+}
+
+fn remove_files(path: &Path) {
+    for file in files_of(path) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+fn is_damaged(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vision::{Face, Label};
+
+    struct Bench(PathBuf);
+
+    impl Bench {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("metamap-analyse-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("photos")).unwrap();
+            Self(dir)
+        }
+        fn store(&self) -> Store {
+            Store::open(&self.0.join("analyse.sqlite"), 21).unwrap()
+        }
+        fn photo(&self, name: &str, content: &[u8]) -> (String, FileState, Mark) {
+            let path = self.0.join("photos").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            let state = FileState {
+                size: content.len() as i64,
+                modified: 1000,
+            };
+            (
+                path.to_string_lossy().into_owned(),
+                state,
+                mark_of(&path).unwrap(),
+            )
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn found(text: &str) -> Findings {
+        Findings {
+            labels: vec![Label {
+                name: "dog".into(),
+                confidence: 0.9,
+                trust: 2,
+            }],
+            text: Some(text.into()),
+            codes: vec!["https://exemple.fr".into()],
+            faces: vec![Face {
+                x: 0.1,
+                y: 0.2,
+                width: 0.3,
+                height: 0.4,
+                quality: 0.5,
+            }],
+            beauty: Some(0.25),
+            utility: Some(false),
+            sharpness: 12.0,
+            print: vec![0.6, -0.8],
+        }
+    }
+
+    fn text_of(store: &Store, path: &str) -> Option<String> {
+        store
+            .connection
+            .query_row(
+                "SELECT text FROM contents JOIN photos USING (id) WHERE path = ?1",
+                [path],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn rows(store: &Store, table: &str) -> i64 {
+        store
+            .connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn les_resultats_restent_apres_un_redemarrage_et_un_fichier_modifie_est_a_revoir() {
+        let bench = Bench::new("garder");
+        let (path, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let mut store = bench.store();
+        store
+            .save(&path, state, &mark, Some(&found("Bonjour")))
+            .unwrap();
+        drop(store);
+        let store = bench.store();
+        assert!(store.is_fresh(&path, state).unwrap());
+        assert_eq!(
+            store.known().unwrap(),
+            HashMap::from([(path.clone(), state)])
+        );
+        assert_eq!(text_of(&store, &path).as_deref(), Some("Bonjour"));
+        assert!(
+            !store
+                .is_fresh(
+                    &path,
+                    FileState {
+                        modified: 2000,
+                        ..state
+                    }
+                )
+                .unwrap()
+        );
+        // Un macOS qui voit autrement : tout est à revoir.
+        let newer = Store::open(&bench.0.join("analyse.sqlite"), 31).unwrap();
+        assert!(newer.known().unwrap().is_empty());
+    }
+
+    #[test]
+    fn revoir_une_photo_remplace_ses_anciens_resultats() {
+        let bench = Bench::new("remplacer");
+        let (path, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let mut store = bench.store();
+        store.save(&path, state, &mark, Some(&found("un"))).unwrap();
+        store
+            .save(&path, state, &mark, Some(&found("deux")))
+            .unwrap();
+        assert_eq!(text_of(&store, &path).as_deref(), Some("deux"));
+        store.save(&path, state, &mark, None).unwrap();
+        assert_eq!(
+            (
+                store.counts().unwrap(),
+                rows(&store, "contents"),
+                rows(&store, "prints")
+            ),
+            ((1, 1), 0, 0)
+        );
+    }
+
+    #[test]
+    fn une_photo_deplacee_garde_son_analyse_et_une_copie_la_reprend() {
+        let bench = Bench::new("deplacer");
+        let (old, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let mut store = bench.store();
+        store
+            .save(&old, state, &mark, Some(&found("Bruges")))
+            .unwrap();
+
+        let (new, moved_state, moved_mark) = bench.photo("2026/b.jpg", b"aaaa");
+        fs::remove_file(&old).unwrap();
+        assert!(store.has_size(moved_state.size).unwrap());
+        assert!(store.adopt(&new, moved_state, &moved_mark).unwrap());
+        assert_eq!(
+            (text_of(&store, &new).as_deref(), text_of(&store, &old)),
+            (Some("Bruges"), None)
+        );
+
+        let (copy, copy_state, copy_mark) = bench.photo("copie.jpg", b"aaaa");
+        assert!(store.adopt(&copy, copy_state, &copy_mark).unwrap());
+        assert_eq!(
+            (
+                rows(&store, "photos"),
+                rows(&store, "contents"),
+                rows(&store, "prints")
+            ),
+            (2, 2, 2)
+        );
+        assert_eq!(text_of(&store, &new).as_deref(), Some("Bruges"));
+
+        // Même taille, autre contenu : rien à reprendre.
+        let (other, other_state, other_mark) = bench.photo("c.jpg", b"bbbb");
+        assert!(!store.adopt(&other, other_state, &other_mark).unwrap());
+        // Seule la date change : la même analyse, à jour.
+        let later = FileState {
+            modified: 5000,
+            ..copy_state
+        };
+        assert!(
+            store.adopt(&copy, later, &copy_mark).unwrap() && store.is_fresh(&copy, later).unwrap()
+        );
+        assert_eq!(rows(&store, "photos"), 2);
+    }
+
+    #[test]
+    fn un_texte_illisible_est_redemande_trois_fois_sans_perdre_le_reste() {
+        let bench = Bench::new("texte");
+        let (path, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let mut store = bench.store();
+        let partial = Findings {
+            text: None,
+            ..found("")
+        };
+        for _ in 1..MAX_TEXT_FAILURES {
+            assert!(!store.save(&path, state, &mark, Some(&partial)).unwrap());
+            assert!(!store.is_fresh(&path, state).unwrap() && store.known().unwrap().is_empty());
+            assert_eq!((rows(&store, "contents"), rows(&store, "prints")), (1, 1));
+        }
+        assert!(store.save(&path, state, &mark, Some(&partial)).unwrap());
+        assert!(store.is_fresh(&path, state).unwrap());
+        // Un essai réussi efface l'ardoise.
+        assert!(store.save(&path, state, &mark, Some(&found("lu"))).unwrap());
+        assert!(!store.save(&path, state, &mark, Some(&partial)).unwrap());
+    }
+
+    #[test]
+    fn la_signature_voit_un_changement_au_debut_ou_a_la_fin() {
+        let bench = Bench::new("signature");
+        let mut content = vec![7u8; 200_000];
+        let whole = bench.photo("a.raw", &content).2;
+        assert_eq!(bench.photo("b.raw", &content).2, whole);
+        content[199_999] = 8;
+        assert_ne!(bench.photo("c.raw", &content).2, whole);
+        content[199_999] = 7;
+        content[3] = 8;
+        assert_ne!(bench.photo("d.raw", &content).2, whole);
+    }
+
+    #[test]
+    fn une_photo_effacee_est_oubliee_mais_pas_celles_d_un_disque_debranche() {
+        let bench = Bench::new("oublier");
+        let mut store = bench.store();
+        let (kept, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let (gone, _, _) = bench.photo("b.jpg", b"bbbb");
+        for path in [
+            kept.as_str(),
+            gone.as_str(),
+            "/Volumes/Absent-metamap/c.jpg",
+        ] {
+            store.save(path, state, &mark, Some(&found("x"))).unwrap();
+        }
+        fs::remove_file(&gone).unwrap();
+        let roots = [
+            bench.0.join("photos"),
+            PathBuf::from("/Volumes/Absent-metamap"),
+        ];
+        assert_eq!(
+            store
+                .forget_missing(&HashSet::from([kept.clone()]), &roots)
+                .unwrap(),
+            1
+        );
+        let known = store.known().unwrap();
+        assert!(known.contains_key(&kept) && known.contains_key("/Volumes/Absent-metamap/c.jpg"));
+        assert_eq!(rows(&store, "contents"), 2);
+    }
+
+    #[test]
+    fn une_photo_qui_fait_tomber_l_application_est_laissee_de_cote() {
+        let bench = Bench::new("accident");
+        assert!(bench.store().begin("/x.jpg").unwrap());
+        assert!(bench.store().begin("/x.jpg").unwrap());
+        assert!(!bench.store().begin("/x.jpg").unwrap());
+        // Une fermeture normale ou un abandon ne comptent pas.
+        let store = bench.store();
+        assert!(store.begin("/y.jpg").unwrap());
+        store.cancel("/y.jpg").unwrap();
+        assert!(store.begin("/y.jpg").unwrap());
+        store.close_attempts().unwrap();
+        assert!(store.begin("/y.jpg").unwrap() && store.begin("/y.jpg").unwrap());
+        assert!(!store.begin("/x.jpg").unwrap());
+    }
+
+    #[test]
+    fn une_base_abimee_est_recommencee_et_effacer_ne_laisse_rien() {
+        let bench = Bench::new("abimee");
+        let file = bench.0.join("analyse.sqlite");
+        fs::write(&file, vec![b'x'; 5000]).unwrap();
+        let mut store = bench.store();
+        assert_eq!(store.counts().unwrap(), (0, 0));
+        store
+            .save(
+                "/a.jpg",
+                FileState {
+                    size: 1,
+                    modified: 1,
+                },
+                &Mark::default(),
+                Some(&found("secret")),
+            )
+            .unwrap();
+        assert!(store.bytes() > 0);
+        store.erase().unwrap();
+        assert!(files_of(&file).iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn l_empreinte_rangee_garde_sa_precision() {
+        let bytes = pack(&[0.6, -0.8, 0.0]);
+        let back: Vec<f32> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32767.0)
+            .collect();
+        assert!((back[0] - 0.6).abs() < 1e-4 && (back[1] + 0.8).abs() < 1e-4 && back[2] == 0.0);
+    }
+}

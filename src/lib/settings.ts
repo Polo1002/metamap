@@ -62,6 +62,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sort: 'date-desc',
   nav: DEFAULT_NAV,
   tileSize: DEFAULT_TILE_SIZE,
+  analysis: true,
 };
 
 /** Indice de taille borné à TILE_SIZES. */
@@ -120,6 +121,7 @@ export function normalizeSettings(value: unknown): Settings {
     sort: pick(value.sort, Object.keys(SORT_LABELS) as SortOption[], DEFAULT_SETTINGS.sort),
     nav: normalizeNav(value.nav),
     tileSize: typeof value.tileSize === 'number' && Number.isFinite(value.tileSize) ? clampTileSize(value.tileSize) : DEFAULT_TILE_SIZE,
+    analysis: bool(value.analysis, DEFAULT_SETTINGS.analysis),
   };
 }
 

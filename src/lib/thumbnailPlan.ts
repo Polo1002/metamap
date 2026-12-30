@@ -1,3 +1,4 @@
+import type { PreparationItem } from '../platform/desktop';
 import type { MediaItem } from '../types';
 
 /**
@@ -39,7 +40,10 @@ export function preparationOrder(library: readonly MediaItem[], first: readonly 
   return order;
 }
 
-/** Application Mac : liste à préparer, [chemin, taille demandée] ; sans les fichiers sans chemin. */
-export function preparationList(library: readonly MediaItem[], first: readonly MediaItem[]): Array<[string, number]> {
-  return preparationOrder(library, first).flatMap((item): Array<[string, number]> => (item.file.path ? [[item.file.path, nativeThumbnailSize(item)]] : []));
+/** Application Mac : liste à préparer, sans les fichiers sans chemin. */
+export function preparationList(library: readonly MediaItem[], first: readonly MediaItem[]): PreparationItem[] {
+  return preparationOrder(library, first).flatMap((item): PreparationItem[] => {
+    const { path, size, lastModified } = item.file;
+    return path ? [[path, nativeThumbnailSize(item), size, lastModified]] : [];
+  });
 }

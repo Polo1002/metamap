@@ -78,6 +78,7 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 - Les photos et vidéos sont lues localement ; aucune n'est transmise. L'application Mac ne peut lire que les dossiers que vous avez ouverts vous-même.
 - Les **fonds de carte** viennent d'OpenStreetMap (seules les coordonnées des tuiles affichées sont demandées).
 - Le **nom de la ville** (liste des lieux, panneau d'informations) est trouvé sur l'ordinateur, sans connexion. Un nom plus précis (rue, quartier) est demandé au service Nominatim d'OpenStreetMap avec des coordonnées arrondies (environ 100 m), seulement à l'ouverture d'un lieu ; ce réglage se désactive dans Réglages > Carte.
+- **Analyse des photos** (application Mac) : ce que montre une photo, le texte et les codes qu'on y lit, la présence de visages (sans savoir de qui) sont trouvés par macOS sur l'ordinateur, sans connexion. Les résultats restent dans un fichier de l'application, à part des sauvegardes et des exports ; un bouton des Réglages les efface.
 - Favoris, albums, corbeille, dossiers masqués et réglages sont enregistrés localement : dans le stockage du navigateur pour la version web, dans un fichier de l'application sur Mac. Les métadonnées déjà lues sont gardées pour accélérer les ouvertures suivantes.
 - **Version web** : les vignettes sont fabriquées hors de la page (Web Workers), sans saccade pendant le défilement, et gardées dans le navigateur d'une visite à l'autre (12 000 au plus, effaçables depuis les Réglages). Quand la page est calme, celles qui manquent sont préparées en arrière-plan.
 
@@ -100,6 +101,11 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Lecture qui reprend** : pendant une longue lecture, ce qui est lu est gardé toutes les 5 secondes. Arrêtée, ou interrompue par la fermeture de l'application, elle repart de là où elle en était. Le temps restant est affiché, et les nouvelles photos apparaissent au fur et à mesure, même si le dossier en contient d'autres déjà ouverts. La première lecture d'un disque dur reste longue (quelques dizaines de fichiers par seconde) ; les suivantes ne relisent que ce qui a changé.
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
 - **Vignettes préparées à l'avance** : sur secteur, celles de toute la bibliothèque sont fabriquées en arrière-plan (vue affichée d'abord, puis de la plus récente à la plus ancienne), en basse priorité et seulement quand l'écran ne demande rien. Pause sur batterie, en mode économie d'énergie, et avant de dépasser la place prévue. L'avancement est affiché dans les Réglages.
+- **Analyse des photos en arrière-plan** : contenu, texte, codes QR, visages, netteté, note de beauté (macOS 15 ou plus) et empreinte de ressemblance, avec les outils de macOS (Vision). Elle prépare la recherche par contenu, les photos semblables et le tri, à venir.
+  - La photo n'est ouverte qu'une fois pour sa vignette et son analyse, et seulement lue. Environ 70 ms par photo sur un Mac M3.
+  - Mêmes règles que les vignettes : sur secteur, en basse priorité, quand l'écran ne demande rien. Les Réglages montrent l'avancement et permettent de la mettre en pause, de la lancer sur batterie ou de tout effacer.
+  - Les résultats sont gardés dans `~/Library/Application Support/com.polo1002.metamap/analyse.sqlite` : seules les photos nouvelles ou modifiées sont analysées ensuite. Une photo déplacée, renommée ou copiée garde la sienne ; une photo effacée du disque est oubliée.
+  - Les fichiers d'iCloud ou de Google Drive qui ne sont pas téléchargés sur le Mac sont laissés de côté.
 - **Photos HEIC affichées directement**, sans conversion.
 - **Afficher dans le Finder** et **Copier dans un dossier** remplacent le téléchargement.
 - **Copie vérifiée** vers un dossier, un disque ou une clé :
@@ -238,7 +244,7 @@ src/
 │   ├── useCopy.ts          Copie vérifiée vers un dossier : avancement et bilan (Mac)
 │   ├── useAppShortcuts.ts  Raccourcis clavier et commandes de la barre de menus du Mac
 │   ├── useFolderDrop.ts    Dossiers déposés sur la fenêtre
-│   ├── useThumbnailPreparation.ts  Vignettes préparées à l'avance (Mac : macOS sur secteur ; web : page calme)
+│   ├── useThumbnailPreparation.ts  Vignettes et analyse des photos faites à l'avance (Mac : macOS sur secteur ; web : vignettes, page calme)
 │   ├── useTileDrag.ts      Glisser des vignettes vers la barre latérale (au pointeur)
 │   ├── useMarquee.ts       Sélection au rectangle, avec défilement près des bords
 │   ├── useDisplayUrl.ts    Image affichable en taille réelle (conversion HEIC)
@@ -276,7 +282,8 @@ src/
 │   ├── indexing.ts         Lecture des fichiers d'un dossier : par lots par macOS, sinon dans la page (testée)
 │   ├── linkedFolders.ts    Dossiers suivis : noms uniques, renommage (testé)
 │   ├── organize/           Rangement : fichiers liés et dates des noms (fileNames), dossiers réservés aux photos (reserved), plan (plan) (testés)
-│   ├── readingPace.ts      Temps restant d'une lecture (testé)
+│   ├── readingPace.ts      Temps restant d'une lecture ou de l'analyse (testé)
+│   ├── analysisStatus.ts   Avancement de l'analyse des photos, en mots (testé)
 │   ├── unfinishedFolders.ts Lectures interrompues, à reprendre au lancement
 │   ├── storage.ts          Données enregistrées : navigateur, ou fichier de l'application Mac ; format des sauvegardes (testé)
 │   ├── geocode.ts          Noms de lieux (Nominatim) avec cache et file d'attente
@@ -296,7 +303,7 @@ src/
     ├── CommandPalette.tsx  Palette de commandes (⌘K)
     ├── ShortcutsHelp.tsx   Aide des raccourcis (?)
     ├── StatusBar.tsx       Barre d'état
-    ├── settings/           Éléments des réglages, ordre des onglets, sauvegardes
+    ├── settings/           Éléments des réglages, ordre des onglets, analyse des photos, sauvegardes
     ├── viewer/             Visionneuse, bande de vignettes, diaporama, zoom, panneau d'infos, retouche
     └── ui/                 Boutons, fenêtres de dialogue, menus, notifications
 
@@ -306,7 +313,10 @@ src-tauri/                  Application Mac (Rust)
 ├── src/duplicates.rs       Copies exactes : dernière comparaison, dates et étiquettes reportées sur celle qu'on garde (testé)
 ├── src/organize.rs         Rangement en vrais dossiers : déplacements sans écrasement, journal, retour en arrière (testé)
 ├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
-├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur
+├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur (testé)
+├── src/analysis.rs         Analyse des photos en arrière-plan : quoi analyser, pause, échecs (testé)
+├── src/analysis_store.rs   Résultats de l'analyse (SQLite de macOS) : reprise, photos déplacées ou effacées (testé)
+├── src/vision.rs           Ce que macOS voit dans une image (Vision), et sa netteté (testé)
 ├── src/media_info.rs       Informations des photos (ImageIO) et des vidéos (boîtes MP4 / QuickTime), plusieurs cœurs (testé)
 ├── src/library.rs          Fichier de la bibliothèque : écriture sûre, copie quotidienne, reprise, export et import (testé)
 ├── src/menu.rs             Barre de menus en français

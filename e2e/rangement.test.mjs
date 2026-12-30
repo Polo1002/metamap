@@ -67,6 +67,8 @@ function fakeMac({ files, root, delay = 0, premier = root, choisi = '/Volumes/Cl
     debranche: (value) => save('debranche', value),
     /** Copies demandées, et réponse à donner à la prochaine. */
     copies: [],
+    /** Demandes reçues pour l'analyse des photos. */
+    analyse: [],
     finitCopie: null,
     progression: (payload) => handlers.get(listeners.get('copy-progress'))?.({ event: 'copy-progress', id: 0, payload }),
     bibliotheque: values,
@@ -155,7 +157,15 @@ function fakeMac({ files, root, delay = 0, premier = root, choisi = '/Volumes/Cl
       save('journal', journal);
       return { id: null, moved, problems: [], stopped: null };
     },
-    prepare_thumbnails: () => ({ done: 0, total: 0, paused: null }),
+    // Analyse des photos : trois déjà vues, puis la batterie la fait attendre.
+    prepare_thumbnails: ({ items, analyse }) => {
+      window.fauxMac.analyse.push(analyse ? 'demandée' : 'sans analyse');
+      return { done: 0, total: items.length, paused: 'batterie', analysis: { done: Math.min(3, items.length), total: items.length, paused: analyse ? 'batterie' : 'arrêtée', running: items.length > 3 } };
+    },
+    analyse_now: () => void window.fauxMac.analyse.push('maintenant'),
+    pause_analysis: () => void window.fauxMac.analyse.push('pause'),
+    clear_analysis: () => void window.fauxMac.analyse.push('effacée'),
+    analysis_info: () => (window.fauxMac.analyse.includes('effacée') ? { count: 0, unreadable: 0, bytes: 0 } : { count: 3, unreadable: 1, bytes: 2.5 * 1024 * 1024 }),
     identify_files: ({ paths }) => paths.map((path) => disk[path.slice(root.length + 1)]?.contenu ?? null),
     describe_copies: ({ paths }) => paths.map((path) => {
       const { modifie = 1_700_000_000_000, etiquettes = {} } = disk[path.slice(root.length + 1)];
@@ -585,5 +595,36 @@ test('lecture arrêtée, puis reprise', async (t) => {
     assert.ok(last <= TOTAL - done + IN_FLIGHT, `${last} fichiers lus après la reprise, ${done} l’étaient déjà`);
   });
 
+  assert.deepEqual(pageErrors, []);
+});
+
+test('analyse des photos dans les Réglages', async () => {
+  const files = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`Bruges/IMG_${index}.JPG`, { date: '2026:07:14 10:00:00', place: null }]));
+  const asked = () => page.evaluate(() => window.fauxMac.analyse);
+  const askedLast = (what) => page.waitForFunction((expected) => window.fauxMac.analyse.at(-1) === expected, what);
+  await openMac({ files });
+  await askedLast('demandée');
+  await page.getByRole('button', { name: 'Réglages' }).first().click();
+  await page.getByText('3 sur 8 photos et vidéos analysées. Reprendra quand le Mac sera branché.').waitFor();
+  await page.getByText('3 photos et vidéos, 2,5 Mo sur ce Mac. 1 fichier n’a pas pu être lu par macOS.').waitFor();
+  assert.equal(await page.getByRole('progressbar', { name: 'Photos analysées' }).getAttribute('aria-valuenow'), '37');
+  await page.getByText('Résultats enregistrés').scrollIntoViewIfNeeded();
+  await capture('23-analyse');
+  await page.getByRole('button', { name: 'Analyser maintenant' }).click();
+  await askedLast('maintenant');
+
+  // La pause est immédiate, puis retenue : la liste suivante part sans analyse.
+  await page.getByRole('button', { name: 'Mettre en pause' }).click();
+  await page.getByText('3 sur 8 photos et vidéos analysées. En pause.').waitFor();
+  await askedLast('sans analyse');
+  assert.deepEqual((await asked()).slice(-2), ['pause', 'sans analyse']);
+  assert.equal(await page.evaluate(() => JSON.parse(window.fauxMac.bibliotheque.settings).analysis), false);
+  await page.getByRole('button', { name: 'Reprendre' }).click();
+  await askedLast('demandée');
+
+  await page.locator('div', { has: page.getByText('Résultats enregistrés') }).last().locator('xpath=ancestor-or-self::div[.//button][1]').getByRole('button', { name: 'Effacer' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Effacer' }).click();
+  await page.getByText('Aucun pour l’instant.').waitFor();
+  assert.ok((await asked()).includes('effacée'));
   assert.deepEqual(pageErrors, []);
 });

@@ -3,7 +3,7 @@ import type { MediaItem } from '../types';
 import { preparationList, preparationOrder } from './thumbnailPlan';
 
 const item = (name: string, day: number, path: string | null = `/Photos/${name}`): MediaItem =>
-  ({ id: path ?? name, name, kind: 'image', width: 4000, height: 3000, date: new Date(2024, 0, day), file: { path } }) as unknown as MediaItem;
+  ({ id: path ?? name, name, kind: 'image', width: 4000, height: 3000, date: new Date(2024, 0, day), file: { path, size: 1234, lastModified: 99 } }) as unknown as MediaItem;
 
 describe('preparationList', () => {
   it('met la vue affichée en premier, puis le reste du plus récent au plus ancien, sans doublon', () => {
@@ -13,7 +13,8 @@ describe('preparationList', () => {
     const list = preparationList([a, b, c], [a]);
     expect(list.map(([path]) => path)).toEqual(['/Photos/a.jpg', '/Photos/c.jpg', '/Photos/b.jpg']);
     // 4000 × 3000 : 400 px de haut, soit 533 px de large.
-    expect(list[0][1]).toBe(533);
+    // Le poids et la date évitent de rouvrir une photo déjà analysée.
+    expect(list[0]).toEqual(['/Photos/a.jpg', 533, 1234, 99]);
   });
 
   it('ignore les fichiers sans chemin dans la liste pour macOS, pas dans l’ordre de la version web', () => {

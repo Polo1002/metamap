@@ -108,6 +108,8 @@ export interface Settings {
   nav: NavItemConfig[];
   /** Taille des vignettes : indice dans TILE_SIZES (lib/settings). */
   tileSize: number;
+  /** Analyser les photos en arrière-plan (application Mac) ; faux : en pause. */
+  analysis: boolean;
 }
 
 export interface FolderInfo {

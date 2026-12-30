@@ -1,8 +1,10 @@
 //! Application Mac de MetaMap : la même interface que la version web, avec en plus l'accès direct
 //! aux dossiers du Mac (mémorisés d'une session à l'autre), la Corbeille, l'enregistrement des
-//! retouches à côté de l'original, des vignettes fabriquées par macOS et les données de la
-//! bibliothèque dans un fichier, avec des sauvegardes. Les dossiers suivis sont relus dès qu'ils changent.
+//! retouches à côté de l'original, des vignettes et une analyse des photos faites par macOS, et les
+//! données de la bibliothèque dans un fichier, avec des sauvegardes. Les dossiers suivis sont relus dès qu'ils changent.
 
+mod analysis;
+mod analysis_store;
 mod bench;
 mod copy;
 mod duplicates;
@@ -12,6 +14,7 @@ mod media_info;
 mod menu;
 mod organize;
 mod thumbnails;
+mod vision;
 mod watch;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -23,6 +26,7 @@ pub fn run() {
         .manage(library::Library::default())
         .manage(watch::Watcher::default())
         .manage(thumbnails::Preparation::default())
+        .manage(analysis::Analysis::default())
         .register_asynchronous_uri_scheme_protocol("thumb", thumbnails::handle)
         .menu(menu::build)
         .on_menu_event(menu::handle)
@@ -69,6 +73,10 @@ pub fn run() {
             thumbnails::thumbnail_cache_size,
             thumbnails::clear_thumbnail_cache,
             thumbnails::prepare_thumbnails,
+            thumbnails::analyse_now,
+            analysis::analysis_info,
+            analysis::pause_analysis,
+            analysis::clear_analysis,
         ])
         .build(tauri::generate_context!())
         .expect("MetaMap n’a pas pu démarrer")
@@ -76,6 +84,7 @@ pub fn run() {
             // Fermeture : les derniers changements de la bibliothèque sont écrits avant de quitter.
             if let tauri::RunEvent::Exit = event {
                 library::flush(app);
+                analysis::close(app);
             }
         });
 }

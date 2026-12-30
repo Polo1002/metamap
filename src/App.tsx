@@ -106,8 +106,8 @@ export default function App() {
   }, [importFolders, notify]);
 
   const dragging = useFolderDrop({ importFolders, importSources, notify });
-  // Vignettes préparées à l'avance (application Mac, sur secteur) : la vue affichée d'abord.
-  useThumbnailPreparation(active, isGalleryView || isPlaces ? sorted : active, library.importStatus !== null);
+  // Vignettes et analyse des photos faites à l'avance (application Mac, sur secteur) : la vue affichée d'abord.
+  useThumbnailPreparation(active, isGalleryView || isPlaces ? sorted : active, library.importStatus !== null, settings.analysis);
   const actions = useItemActions({ library, itemsById, currentAlbum, trashed, notify, dialogs, clearSelection, leaveSelectionIfAll, setView });
 
   // ---------------------------------------------------------------------------

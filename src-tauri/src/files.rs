@@ -63,6 +63,14 @@ impl AllowedRoots {
         Self(RwLock::new(roots.clone()))
     }
 
+    /// Dossiers ouverts à cet instant.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// Chemin réel du fichier s'il se trouve dans un dossier ouvert.
     pub fn check(&self, path: &str) -> Result<PathBuf, String> {
         let canonical = fs::canonicalize(path).map_err(|error| format!("{path} : {error}"))?;

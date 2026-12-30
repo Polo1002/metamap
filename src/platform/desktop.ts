@@ -206,11 +206,51 @@ export interface PreparationStatus {
   total: number;
   /** « batterie », « économie d'énergie » ou « cache plein » ; null quand elle avance. */
   paused: string | null;
+  analysis: AnalysisStatus;
 }
 
-/** Remplace la liste des vignettes à préparer : [chemin, taille demandée], dans l'ordre voulu. */
-export function prepareThumbnails(items: Array<[string, number]>): Promise<PreparationStatus> {
-  return invoke<PreparationStatus>('prepare_thumbnails', { items });
+/** Analyse des photos, faite en même temps que les vignettes (analysis.rs). */
+export interface AnalysisStatus {
+  done: number;
+  total: number;
+  /** « arrêtée », « batterie », « économie d'énergie », « enregistrement impossible » ou « indisponible ». */
+  paused: string | null;
+  /** Il reste des photos à voir ; faux une fois la liste finie, même si certaines étaient inaccessibles. */
+  running: boolean;
+}
+
+/** Fichier à préparer : chemin, taille de vignette, puis poids et date de modification déjà connus. */
+export type PreparationItem = [path: string, size: number, bytes: number, modified: number];
+
+/** Remplace la liste des fichiers à préparer, dans l'ordre voulu ; `analyse` : analyser aussi les photos. */
+export function prepareThumbnails(items: PreparationItem[], analyse: boolean): Promise<PreparationStatus> {
+  return invoke<PreparationStatus>('prepare_thumbnails', { items, analyse });
+}
+
+/** Analyse sans attendre que le Mac soit branché, jusqu'à la fin de la bibliothèque. */
+export function analyseNow(): Promise<void> {
+  return invoke('analyse_now');
+}
+
+/** Arrête l'analyse tout de suite ; elle reprend avec la prochaine liste envoyée avec `analyse`. */
+export function pauseAnalysis(): Promise<void> {
+  return invoke('pause_analysis');
+}
+
+export interface AnalysisInfo {
+  /** Fichiers analysés, y compris ceux des disques débranchés. */
+  count: number;
+  unreadable: number;
+  bytes: number;
+}
+
+export function analysisInfo(): Promise<AnalysisInfo> {
+  return invoke<AnalysisInfo>('analysis_info');
+}
+
+/** Efface tous les résultats et arrête l'analyse. */
+export function clearAnalysis(): Promise<void> {
+  return invoke('clear_analysis');
 }
 
 export function onThumbnailPreparation(handler: (status: PreparationStatus) => void): () => void {
