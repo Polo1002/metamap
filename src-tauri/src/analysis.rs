@@ -4,7 +4,8 @@
 //! Elle avance avec la préparation des vignettes (thumbnails.rs) : la photo n'est ouverte qu'une
 //! fois pour les deux. Les photos sont seulement lues ; les résultats sont dans analysis_store.rs.
 
-use crate::analysis_store::{FileState, Mark, Store, mark_of};
+use crate::analysis_search::Query;
+use crate::analysis_store::{Details, FileState, Mark, Store, mark_of};
 use crate::files::modified_ms;
 use crate::vision::{self, Findings};
 use serde::Serialize;
@@ -97,6 +98,22 @@ impl Analysis {
             );
         }
         Ok(())
+    }
+
+    /// Lit les résultats ; rien si aucune photo n'a jamais été analysée.
+    fn read<T>(
+        &self,
+        file: &Path,
+        read: impl FnOnce(&mut Store) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, String> {
+        if file.exists() {
+            self.open(file)?;
+        }
+        self.lock()
+            .as_mut()
+            .map(read)
+            .transpose()
+            .map_err(|error| error.to_string())
     }
 
     /// Photos déjà analysées ; vide si la base ne s'ouvre pas (l'analyse est alors arrêtée).
@@ -270,6 +287,37 @@ pub async fn analysis_info(
         unreadable,
         bytes: store.bytes(),
     })
+}
+
+/// Cherche dans les résultats, même quand l'analyse est en pause : pour chaque demande, les photos
+/// qui répondent, de la plus belle à la moins belle.
+#[tauri::command]
+pub async fn search_analysis(
+    app: AppHandle,
+    queries: Vec<Query>,
+) -> Result<Vec<Vec<String>>, String> {
+    let file = store_file(&app).ok_or("dossier de l’application introuvable")?;
+    // La première recherche lit toute la base : hors des fils qui servent l'interface.
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Analysis>()
+            .read(&file, |store| store.find(&queries))
+            .map(|found| found.unwrap_or_else(|| vec![Vec::new(); queries.len()]))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Ce que l'analyse sait d'une photo ; rien si elle n'est pas encore analysée.
+#[tauri::command]
+pub async fn photo_analysis(
+    app: AppHandle,
+    analysis: State<'_, Analysis>,
+    path: String,
+) -> Result<Option<Details>, String> {
+    let file = store_file(&app).ok_or("dossier de l’application introuvable")?;
+    Ok(analysis
+        .read(&file, |store| store.details(&path))?
+        .flatten())
 }
 
 /// Efface toute l'analyse et l'arrête : elle ne reprendra que si on la relance.

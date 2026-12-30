@@ -1,8 +1,11 @@
 import { useMemo } from 'react';
 import type { CoreViewId, SortOption, ViewId } from '../types';
+import { COLLECTIONS } from '../lib/collections';
 import { applyFilters, countFilters, type QuickFilters } from '../lib/filters';
 import { filterByView, groupItems, searchItems, sortItems } from '../lib/library';
 import { isExcluded } from '../lib/paths';
+import { useAutoCollections } from './useAutoCollections';
+import { useContentSearch } from './useContentSearch';
 import type { Library } from './useLibrary';
 
 /** Vues affichées en galerie (les autres ont leur propre page : carte, dossiers, doublons, réglages). */
@@ -26,16 +29,21 @@ export function useViewData(library: Library, requestedView: ViewId, filters: Qu
   // Un album supprimé entre-temps renvoie vers la vue principale.
   const view: ViewId = albumId && !currentAlbum ? 'all' : requestedView;
 
+  const collectionId = view.startsWith('collection:') ? view.slice('collection:'.length) : null;
+  const collections = useAutoCollections(active, view === 'explore' || collectionId !== null);
+
   const viewItems = useMemo(() => {
     if (view === 'trash') return trashed;
     if (currentAlbum) return filterByView(active, 'album', { favorites, albumIds: new Set(currentAlbum.mediaIds) });
-    if (view === 'settings' || view === 'folders' || view === 'duplicates' || view.startsWith('album:')) return [];
+    if (collectionId) return collections.itemsOf(collectionId);
+    if (view === 'settings' || view === 'explore' || view === 'folders' || view === 'duplicates' || view.startsWith('album:')) return [];
     return filterByView(active, view as CoreViewId, { favorites });
-  }, [view, trashed, active, currentAlbum, favorites]);
+  }, [view, trashed, active, currentAlbum, collectionId, collections, favorites]);
 
   const filterCounts = useMemo(() => countFilters(viewItems, favorites), [viewItems, favorites]);
   const filtered = useMemo(() => applyFilters(viewItems, filters, favorites), [viewItems, filters, favorites]);
-  const searched = useMemo(() => searchItems(filtered, query), [filtered, query]);
+  const search = useContentSearch(query);
+  const searched = useMemo(() => searchItems(filtered, search.needs, search.found), [filtered, search]);
   const sorted = useMemo(() => sortItems(searched, sort), [searched, sort]);
   const groups = useMemo(() => groupItems(sorted, sort), [sorted, sort]);
 
@@ -69,7 +77,11 @@ export function useViewData(library: Library, requestedView: ViewId, filters: Qu
     counts,
     albumCounts,
     librarySummary,
-    isGalleryView: GALLERY_VIEWS.has(view as CoreViewId) || currentAlbum !== null,
+    collections: collections.shown,
+    collection: COLLECTIONS.find((collection) => collection.id === collectionId) ?? null,
+    /** Recherche à laquelle répondent les éléments affichés. */
+    shownQuery: search.query,
+    isGalleryView: GALLERY_VIEWS.has(view as CoreViewId) || currentAlbum !== null || collectionId !== null,
     isPlaces: view === 'places',
     hasLibrary: items.length > 0,
   };

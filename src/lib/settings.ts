@@ -1,9 +1,11 @@
 import type { CoreViewId, MapStyle, NavItemConfig, NavSection, PlaceLayout, Settings, SortOption, ThemeMode } from '../types';
+import { isDesktopApp } from '../platform/desktop';
 import { NAV_SECTIONS } from './navOrder';
 import { readStored } from './storage';
 
 export const NAV_LABELS: Record<CoreViewId, string> = {
   all: 'Photos et vidéos',
+  explore: 'Explorer',
   folders: 'Dossiers',
   recent: '30 derniers jours',
   favorites: 'Favoris',
@@ -18,8 +20,9 @@ export const NAV_LABELS: Record<CoreViewId, string> = {
 /** Onglets toujours visibles, qu'on ne peut pas masquer. */
 export const LOCKED_VIEWS: ReadonlySet<CoreViewId> = new Set(['all']);
 
-export const DEFAULT_NAV: NavItemConfig[] = [
+const ALL_NAV: NavItemConfig[] = [
   { id: 'all', section: 'main', visible: true },
+  { id: 'explore', section: 'main', visible: true },
   { id: 'places', section: 'main', visible: true },
   { id: 'folders', section: 'main', visible: true },
   { id: 'favorites', section: 'collections', visible: true },
@@ -30,6 +33,9 @@ export const DEFAULT_NAV: NavItemConfig[] = [
   { id: 'duplicates', section: 'bottom', visible: true },
   { id: 'trash', section: 'bottom', visible: true },
 ];
+
+/** La version web n'analyse pas les photos : elle n'a pas l'onglet Explorer. */
+export const DEFAULT_NAV = ALL_NAV.filter((item) => isDesktopApp || item.id !== 'explore');
 
 export const NAV_SECTION_LABELS: Record<NavSection, string> = {
   main: 'Bibliothèque',
@@ -71,7 +77,7 @@ export const clampTileSize = (index: number) => Math.min(Math.max(Math.round(ind
 const THEMES: ThemeMode[] = ['auto', 'light', 'dark'];
 const MAP_STYLES: MapStyle[] = ['fr', 'osm'];
 const PLACE_LAYOUTS: PlaceLayout[] = ['side', 'full'];
-const VIEW_IDS = new Set<string>(Object.keys(NAV_LABELS));
+const VIEW_IDS = new Set<string>(DEFAULT_NAV.map((item) => item.id));
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -100,7 +106,12 @@ export function normalizeNav(value: unknown): NavItemConfig[] {
       visible: LOCKED_VIEWS.has(id) ? true : bool(entry.visible, true),
     });
   }
-  for (const item of DEFAULT_NAV) if (!seen.has(item.id)) result.push(item);
+  // Juste après l'onglet qui le précède d'habitude.
+  DEFAULT_NAV.forEach((item, index) => {
+    if (seen.has(item.id)) return;
+    const before = result.findIndex((entry) => entry.id === DEFAULT_NAV[index - 1]?.id);
+    result.splice(before === -1 ? result.length : before + 1, 0, item);
+  });
   return result;
 }
 

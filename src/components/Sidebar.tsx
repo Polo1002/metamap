@@ -1,4 +1,4 @@
-import { Clock, CopyCheck, Film, Folder, FolderOpen, Image, Images, Map as MapIcon, Monitor, Plus, Settings as SettingsIcon, Star, Trash2, type LucideIcon } from 'lucide-react';
+import { Clock, Compass, CopyCheck, Film, Folder, FolderOpen, Image, Images, Map as MapIcon, Monitor, Plus, Settings as SettingsIcon, Star, Trash2, type LucideIcon } from 'lucide-react';
 import { useEffect } from 'react';
 import type { Album, CoreViewId, NavItemConfig, NavSection, ViewId } from '../types';
 import { formatBytes, formatCount } from '../lib/format';
@@ -9,6 +9,7 @@ import { IconButton } from './ui/Button';
 
 export const NAV_ICONS: Record<CoreViewId, LucideIcon> = {
   all: Images,
+  explore: Compass,
   folders: Folder,
   recent: Clock,
   favorites: Star,
@@ -123,7 +124,7 @@ export default function Sidebar({ view, nav, counts, albums, albumCounts, librar
                   {entries.map((item) => (
                     <NavButton
                       key={item.id}
-                      active={view === item.id}
+                      active={view === item.id || (item.id === 'explore' && view.startsWith('collection:'))}
                       icon={NAV_ICONS[item.id]}
                       label={NAV_LABELS[item.id]}
                       count={item.id === 'folders' || item.id === 'places' || item.id === 'duplicates' ? undefined : counts[item.id]}

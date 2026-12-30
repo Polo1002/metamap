@@ -4,7 +4,10 @@
 //! Tout part d'une image déjà ouverte : la même que celle de la vignette (voir analysis.rs).
 
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 /// Plus grand côté de l'image analysée : assez pour lire un panneau, quatre fois moins à décoder
 /// qu'une photo entière.
@@ -112,6 +115,82 @@ fn sharpness(gray: &[u8], width: usize, height: usize) -> f32 {
 #[cfg(target_os = "macos")]
 pub use mac::{analyse, engine_version};
 
+/// Lance MetaMap sans fenêtre, le temps de préparer la lecture du texte (`prepare_text_reader`).
+pub const PREPARE_TEXT_READER: &str = "--preparer-lecture-du-texte";
+const PREPARATION_TRIES: usize = 4;
+const PREPARATION_PATIENCE: Duration = Duration::from_secs(120);
+
+/// La lecture du texte ne marche pas pour ce lancement : inutile de l'essayer sur chaque photo.
+static TEXT_READER_DOWN: AtomicBool = AtomicBool::new(false);
+static TEXT_FAILURES: AtomicU32 = AtomicU32::new(0);
+const MAX_TEXT_FAILURES: u32 = 10;
+
+/// Après dix échecs de suite, on n'essaie plus jusqu'au prochain lancement.
+fn note_text_reading(worked: bool) {
+    if worked {
+        TEXT_FAILURES.store(0, Ordering::Relaxed);
+    } else if TEXT_FAILURES.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_TEXT_FAILURES {
+        TEXT_READER_DOWN.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Prépare la lecture du texte avant la première photo ; une seule fois par lancement, tous les
+/// fils attendent.
+///
+/// La première fois qu'une application lit du texte, macOS compile ses modèles pour elle (une
+/// demi-minute). Le programme qui a déclenché cette compilation n'arrive ensuite plus à lire quoi
+/// que ce soit, jusqu'à sa fermeture (« CRImageReaderError 1 », macOS 27.2). C'est donc un autre
+/// programme qui s'en charge : MetaMap elle-même, relancée sans fenêtre, autant de fois qu'il faut.
+pub fn wait_for_text_reader() {
+    static READY: OnceLock<()> = OnceLock::new();
+    READY.get_or_init(|| {
+        let ready = cfg!(test) || (0..PREPARATION_TRIES).any(|_| prepared_elsewhere());
+        TEXT_READER_DOWN.store(!ready, Ordering::Relaxed);
+    });
+}
+
+fn prepared_elsewhere() -> bool {
+    let child = std::env::current_exe().and_then(|program| {
+        Command::new(program)
+            .arg(PREPARE_TEXT_READER)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    });
+    let Ok(mut child) = child else {
+        return false;
+    };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if start.elapsed() < PREPARATION_PATIENCE => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// Dans le programme relancé : vrai si le texte se lit plusieurs fois de suite, à des tailles
+/// différentes.
+pub fn prepare_text_reader() -> bool {
+    [8.0, 5.0, 14.0, 8.0].into_iter().all(reads_text)
+}
+
+#[cfg(target_os = "macos")]
+use mac::reads_text;
+
+#[cfg(not(target_os = "macos"))]
+fn reads_text(_dot: f64) -> bool {
+    true
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn engine_version() -> i64 {
     0
@@ -130,8 +209,8 @@ mod mac {
     use objc2::runtime::AnyClass;
     use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{
-        CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
-        CGImageByteOrderInfo, kCGColorSpaceSRGB,
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
+        CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceSRGB,
     };
     use objc2_core_video::{
         CVAttachmentMode, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
@@ -252,6 +331,71 @@ mod mac {
         autoreleasepool(|_| analyse_in_pool(image))
     }
 
+    /// Le mot « HELLO » en carreaux de `dot` pixels : de quoi faire travailler toute la lecture du texte.
+    fn test_word(dot: f64) -> Option<CFRetained<CGImage>> {
+        // Une lettre par ligne : sept rangées de cinq carreaux.
+        const LETTERS: [[u8; 7]; 5] = [
+            [17, 17, 17, 31, 17, 17, 17],
+            [31, 16, 16, 30, 16, 16, 31],
+            [16, 16, 16, 16, 16, 16, 31],
+            [16, 16, 16, 16, 16, 16, 31],
+            [14, 17, 17, 17, 17, 17, 14],
+        ];
+        let (width, height) = ((dot * 40.0) as usize, (dot * 15.0) as usize);
+        // SAFETY : constante de CoreGraphics ; sans zone fournie, le contexte gère la sienne.
+        unsafe {
+            let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB))?;
+            let context = CGBitmapContextCreate(
+                std::ptr::null_mut(),
+                width,
+                height,
+                8,
+                0,
+                Some(&space),
+                CGImageAlphaInfo::NoneSkipFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+            )?;
+            let fill = |gray: f64, x: f64, y: f64, w: f64, h: f64| {
+                CGContext::set_rgb_fill_color(Some(&context), gray, gray, gray, 1.0);
+                let area = CGRect::new(CGPoint::new(x, y), CGSize::new(w, h));
+                CGContext::fill_rect(Some(&context), area);
+            };
+            fill(1.0, 0.0, 0.0, width as f64, height as f64);
+            for (index, letter) in LETTERS.iter().enumerate() {
+                for (row, dots) in letter.iter().enumerate() {
+                    for column in (0..5).filter(|column| dots & (16 >> column) != 0) {
+                        let x = (5 + index * 6 + column) as f64 * dot;
+                        let y = (10 - row) as f64 * dot;
+                        fill(0.0, x, y, dot, dot);
+                    }
+                }
+            }
+            CGBitmapContextCreateImage(Some(&context))
+        }
+    }
+
+    /// La lecture du texte marche-t-elle maintenant ?
+    pub fn reads_text(dot: f64) -> bool {
+        autoreleasepool(|_| {
+            let Some((pixels, _)) = test_word(dot).and_then(|image| pixels_of(&image)) else {
+                return true;
+            };
+            // SAFETY : image créée ici, sans options.
+            let handler = unsafe {
+                VNImageRequestHandler::initWithCVPixelBuffer_options(
+                    VNImageRequestHandler::alloc(),
+                    &pixels,
+                    &NSDictionary::new(),
+                )
+            };
+            perform(&handler, &[&text_request(true)]).is_ok()
+        })
+    }
+
+    #[cfg(test)]
+    pub fn read_test_word() -> Option<Findings> {
+        analyse(&*test_word(8.0)?).ok()
+    }
+
     /// `detect` : laisse macOS reconnaître la langue ; sinon, français et anglais seulement.
     fn text_request(detect: bool) -> Retained<VNRecognizeTextRequest> {
         let text = VNRecognizeTextRequest::new();
@@ -315,15 +459,21 @@ mod mac {
             );
             let mut everything = requests.clone();
             everything.push(&text);
-            let text = if perform(&handler, &everything).is_ok() {
+            let text = if TEXT_READER_DOWN.load(Ordering::Relaxed) {
+                perform(&handler, &requests)?;
+                None
+            } else if perform(&handler, &everything).is_ok() {
+                note_text_reading(true);
                 Some(lines_of(&text))
             } else {
-                // La lecture du texte échoue parfois pendant que macOS prépare ses modèles : le
-                // reste est gardé, et le texte redemandé un peu plus tard, plus simplement.
+                // Lecture du texte en échec : le reste est gardé, et le texte redemandé un peu plus
+                // tard, plus simplement.
                 perform(&handler, &requests)?;
                 std::thread::sleep(RETRY_DELAY);
                 let text = text_request(false);
-                perform(&handler, &[&text]).ok().map(|()| lines_of(&text))
+                let read = perform(&handler, &[&text]).ok().map(|()| lines_of(&text));
+                note_text_reading(read.is_some());
+                read
             };
 
             let mut found = Findings::default();
@@ -423,6 +573,19 @@ mod tests {
         );
         assert!(sharp > 50.0 && portrait > sharp * 0.8 && flat < 1.0);
         assert_eq!(sharpness(&[], 0, 0), 0.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn le_mot_d_essai_se_lit() {
+        wait_for_text_reader();
+        // Sans Vision (machine virtuelle), rien à vérifier.
+        let Some(found) = mac::read_test_word() else {
+            return;
+        };
+        if let Some(text) = found.text {
+            assert_eq!(text, "HELLO");
+        }
     }
 
     /// Essais de réglage, à lancer à la main : METAMAP_ESSAIS=<dossier> cargo test … -- --ignored

@@ -253,6 +253,36 @@ export function clearAnalysis(): Promise<void> {
   return invoke('clear_analysis');
 }
 
+/** Recherche dans les résultats de l'analyse ; une photo répond si l'un des critères est vrai. */
+export interface AnalysisQuery {
+  /** Mots d'Apple, en anglais ; `sure` : seulement les plus sûrs. */
+  labels?: string[];
+  sure?: boolean;
+  /** Texte lu dans la photo ; `whole` : le mot entier, pas seulement son début. */
+  text?: string;
+  whole?: boolean;
+  codes?: boolean;
+  /** Nombre de visages, et place minimale du plus grand (part de la photo). */
+  faces?: { min: number; max: number; area: number };
+}
+
+/** Pour chaque recherche, les chemins des photos qui répondent, de la plus belle à la moins belle. */
+export function searchAnalysis(queries: AnalysisQuery[]): Promise<string[][]> {
+  return invoke<string[][]>('search_analysis', { queries });
+}
+
+export interface PhotoAnalysis {
+  /** Mots d'Apple, en anglais, du plus sûr au moins sûr. */
+  labels: string[];
+  text: string;
+  codes: string[];
+}
+
+/** Ce que l'analyse sait d'une photo ; null si elle n'est pas encore analysée. */
+export function photoAnalysis(path: string): Promise<PhotoAnalysis | null> {
+  return invoke<PhotoAnalysis | null>('photo_analysis', { path });
+}
+
 export function onThumbnailPreparation(handler: (status: PreparationStatus) => void): () => void {
   let unlisten: (() => void) | null = null;
   let stopped = false;

@@ -4,6 +4,7 @@
 //! données de la bibliothèque dans un fichier, avec des sauvegardes. Les dossiers suivis sont relus dès qu'ils changent.
 
 mod analysis;
+mod analysis_search;
 mod analysis_store;
 mod bench;
 mod copy;
@@ -16,6 +17,8 @@ mod organize;
 mod thumbnails;
 mod vision;
 mod watch;
+
+pub use vision::{PREPARE_TEXT_READER, prepare_text_reader};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -77,6 +80,8 @@ pub fn run() {
             analysis::analysis_info,
             analysis::pause_analysis,
             analysis::clear_analysis,
+            analysis::search_analysis,
+            analysis::photo_analysis,
         ])
         .build(tauri::generate_context!())
         .expect("MetaMap n’a pas pu démarrer")

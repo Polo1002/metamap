@@ -229,7 +229,7 @@ export default function SettingsView({ settings, onChange, hiddenCount, onUnhide
       {isDesktopApp && (
         <Section
           title="Analyse des photos"
-          description="Ce que montrent vos photos et le texte qu’on y lit, pour bientôt les chercher par leur contenu. Tout se passe sur ce Mac : rien n’est envoyé, et vos fichiers sont seulement lus."
+          description="Ce que montrent vos photos et le texte qu’on y lit, pour les retrouver dans la recherche et la page Explorer. Tout se passe sur ce Mac : rien n’est envoyé, et vos fichiers sont seulement lus."
         >
           <AnalysisSettings enabled={settings.analysis} onChange={(analysis) => set({ analysis })} />
         </Section>

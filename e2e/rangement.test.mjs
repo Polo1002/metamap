@@ -69,6 +69,8 @@ function fakeMac({ files, root, delay = 0, premier = root, choisi = '/Volumes/Cl
     copies: [],
     /** Demandes reçues pour l'analyse des photos. */
     analyse: [],
+    /** Recherches reçues par l'analyse. */
+    recherches: [],
     finitCopie: null,
     progression: (payload) => handlers.get(listeners.get('copy-progress'))?.({ event: 'copy-progress', id: 0, payload }),
     bibliotheque: values,
@@ -161,6 +163,20 @@ function fakeMac({ files, root, delay = 0, premier = root, choisi = '/Volumes/Cl
     prepare_thumbnails: ({ items, analyse }) => {
       window.fauxMac.analyse.push(analyse ? 'demandée' : 'sans analyse');
       return { done: 0, total: items.length, paused: 'batterie', analysis: { done: Math.min(3, items.length), total: items.length, paused: analyse ? 'batterie' : 'arrêtée', running: items.length > 3 } };
+    },
+    // Fausse analyse : chaque fichier peut dire ce qu'il montre (`vu`), le texte lu (`lu`) et ses codes.
+    search_analysis: ({ queries }) => {
+      const fold = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      window.fauxMac.recherches.push(queries);
+      return queries.map((query) =>
+        Object.entries(disk)
+          .filter(([, { vu = [], lu = '', codes = [] }]) => query.labels?.some((label) => vu.includes(label)) || (query.text && ` ${fold(lu)} `.includes(` ${fold(query.text)}${query.whole ? ' ' : ''}`)) || (query.codes && codes.length > 0))
+          .map(([path]) => `${root}/${path}`),
+      );
+    },
+    photo_analysis: ({ path }) => {
+      const { vu = [], lu = '', codes = [] } = disk[path.slice(root.length + 1)] ?? {};
+      return { labels: vu, text: lu, codes };
     },
     analyse_now: () => void window.fauxMac.analyse.push('maintenant'),
     pause_analysis: () => void window.fauxMac.analyse.push('pause'),
@@ -626,5 +642,71 @@ test('analyse des photos dans les Réglages', async () => {
   await page.getByRole('dialog').getByRole('button', { name: 'Effacer' }).click();
   await page.getByText('Aucun pour l’instant.').waitFor();
   assert.ok((await asked()).includes('effacée'));
+  assert.deepEqual(pageErrors, []);
+});
+
+test('recherche dans le contenu des photos et page Explorer', async () => {
+  const photo = (index, info) => [`Bruges/IMG_${index}.JPG`, { date: `2026:07:${10 + index} 10:00:00`, place: null, ...info }];
+  const files = Object.fromEntries([
+    photo(1, { vu: ['outdoor', 'dog', 'canine', 'beach'], lu: 'Boulangerie Zoé\nouverte le dimanche', codes: ['https://exemple.fr/menu'] }),
+    photo(2, { vu: ['dog'] }),
+    photo(3, { vu: ['dog', 'sunset_sunrise'] }),
+    photo(4, { vu: ['cat'] }),
+    photo(5, { lu: 'Château de Bruges' }),
+    photo(6, { vu: ['sunset_sunrise'] }),
+    photo(7, { vu: ['beach'] }),
+    photo(8, { vu: ['beach'] }),
+  ]);
+  await openMac({ files });
+  const search = page.getByRole('searchbox', { name: 'Rechercher dans la bibliothèque' });
+  const results = (count, query) => page.getByText(`${count} résultat${count > 1 ? 's' : ''} pour « ${query} »`).waitFor();
+
+  // Contenu, au pluriel ; expression ; texte lu ; contenu et date ensemble.
+  await search.fill('chiens');
+  await results(3, 'chiens');
+  await capture('24-recherche-contenu');
+  await search.fill('coucher de soleil');
+  await results(2, 'coucher de soleil');
+  await search.fill('boulangerie zoe');
+  await results(1, 'boulangerie zoe');
+  await search.fill('chien plage juillet 2026');
+  await results(1, 'chien plage juillet 2026');
+  // « chat » demande le mot entier : le château du panneau n'y répond pas.
+  await search.fill('chat');
+  await results(1, 'chat');
+  const asked = await page.evaluate(() => window.fauxMac.recherches.at(-1));
+  assert.equal(asked[0].whole, true);
+  await search.fill('QR code');
+  await results(1, 'QR code');
+  await search.fill('zèbre');
+  await page.getByText('L’analyse n’a vu que 3 fichiers sur 8 pour l’instant.').waitFor();
+
+  // Page Explorer : seules les collections d'au moins trois photos.
+  await page.getByRole('button', { name: 'Explorer', exact: true }).click();
+  await page.getByRole('heading', { name: 'Animaux' }).waitFor();
+  assert.deepEqual(await page.locator('main section button').allInnerTexts().then((texts) => texts.map((text) => text.split('\n')[0])), ['Plage et mer', 'Chiens']);
+  await capture('25-explorer');
+  await page.getByRole('button', { name: /^Chiens/ }).click();
+  await page.locator('[data-id]').nth(2).waitFor();
+  assert.equal(await page.locator('[data-id]').count(), 3);
+  await capture('26-collection');
+
+  // Panneau d'informations : contenu, texte et code ; toucher un contenu le recherche.
+  await page.locator('[data-id]').last().click();
+  const panel = page.getByRole('complementary', { name: 'Informations' });
+  await panel.getByText('ouverte le dimanche').waitFor();
+  await panel.getByText('https://exemple.fr/menu').waitFor();
+  assert.deepEqual(await panel.getByRole('list', { name: 'Contenu de la photo' }).getByRole('button').allInnerTexts(), ['chien', 'plage']);
+  await capture('27-informations');
+  // Sans le presse-papiers moderne, la copie passe par l'ancien chemin.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    document.addEventListener('copy', () => (window.copie = document.getSelection()?.toString() || document.activeElement?.value));
+  });
+  await panel.getByRole('button', { name: 'Copier : texte lu' }).click();
+  await panel.getByText('Copié').waitFor();
+  assert.equal(await page.evaluate(() => window.copie), 'Boulangerie Zoé\nouverte le dimanche');
+  await panel.getByRole('button', { name: 'plage' }).click();
+  await results(3, 'plage');
   assert.deepEqual(pageErrors, []);
 });

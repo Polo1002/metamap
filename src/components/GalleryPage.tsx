@@ -1,6 +1,8 @@
-import { FilterX, FolderOpen, Images, Loader2, MoreHorizontal, Pencil, SearchX, Trash2 } from 'lucide-react';
+import { ChevronLeft, FilterX, FolderOpen, Images, Loader2, MoreHorizontal, Pencil, SearchX, Trash2 } from 'lucide-react';
 import type { RefObject } from 'react';
 import type { Album, BadgeSettings, CoreViewId, ImportStatus, MediaItem, SortOption, ViewId } from '../types';
+import { usePreparationStatus } from '../hooks/useThumbnailPreparation';
+import type { Collection } from '../lib/collections';
 import { hasFilters, NO_FILTERS, type FilterCounts, type QuickFilters } from '../lib/filters';
 import { formatCount } from '../lib/format';
 import { formatRemaining } from '../lib/readingPace';
@@ -34,6 +36,7 @@ interface GalleryPageProps {
   onAddFolder: () => void;
   view: ViewId;
   currentAlbum: Album | null;
+  collection: Collection | null;
   /** Éléments de la vue, avant filtres et recherche. */
   viewItems: MediaItem[];
   /** Après les filtres, avant la recherche. */
@@ -60,11 +63,25 @@ interface GalleryPageProps {
   onEmptyTrash: () => void;
   onRenameAlbum: () => void;
   onDeleteAlbum: () => void;
+  onExplore: () => void;
+}
+
+/** Ce qu'on peut chercher ; pendant l'analyse, ce qu'elle a déjà vu. */
+function NoResult() {
+  const status = usePreparationStatus()?.analysis;
+  if (!isDesktopApp) return 'Essayez un autre mot : un nom de fichier, un dossier, un mois (« juillet 2023 »), un appareil ou un format (« heic »).';
+  const partial = status && status.done < status.total;
+  return (
+    <>
+      Essayez un autre mot : ce que montre la photo (« plage »), un texte qu’on y lit, un nom de fichier, un mois (« juillet 2023 ») ou un appareil.
+      {partial && ` L’analyse n’a vu que ${status.done.toLocaleString('fr-FR')} fichiers sur ${status.total.toLocaleString('fr-FR')} pour l’instant.`}
+    </>
+  );
 }
 
 /** Page de galerie : filtres, actions de la vue (corbeille, album), taille des vignettes, et la galerie. */
 export function GalleryPage({ areaRef, ...props }: GalleryPageProps) {
-  const { view, currentAlbum, viewItems, sorted, filters } = props;
+  const { view, currentAlbum, collection, viewItems, sorted, filters } = props;
 
   if (!props.hasLibrary) {
     const status = props.importStatus;
@@ -88,6 +105,11 @@ export function GalleryPage({ areaRef, ...props }: GalleryPageProps) {
   return (
     <div ref={areaRef} className={cn('px-4 pt-1 pb-16 select-none sm:px-6', showTimeline && 'sm:pr-[76px]')}>
       <div className="mb-6 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
+        {collection && (
+          <Button size="sm" variant="ghost" className="-ml-3" icon={<ChevronLeft className="size-4" />} onClick={props.onExplore}>
+            Explorer
+          </Button>
+        )}
         {viewItems.length > 0 && view !== 'trash' && (
           <FilterChips filters={filters} counts={props.filterCounts} onChange={props.onFiltersChange} hideKind={view === 'photos' || view === 'videos'} hideFavorites={view === 'favorites'} />
         )}
@@ -156,11 +178,15 @@ export function GalleryPage({ areaRef, ...props }: GalleryPageProps) {
           </EmptyView>
         ) : props.query ? (
           <EmptyView icon={<SearchX />} title="Aucun résultat">
-            Essayez un autre mot : un nom de fichier, un dossier, un mois (« juillet 2023 »), un appareil ou un format (« heic »).
+            <NoResult />
           </EmptyView>
         ) : currentAlbum ? (
           <EmptyView icon={<FolderOpen />} title="Cet album est vide">
             Sélectionnez des photos dans la galerie, puis choisissez « Ajouter à un album ».
+          </EmptyView>
+        ) : collection ? (
+          <EmptyView icon={<Images />} title="Cette collection est vide">
+            Ses photos ont été masquées, mises à la corbeille ou retirées de MetaMap.
           </EmptyView>
         ) : (
           <EmptyView icon={<Images />} title={EMPTY_MESSAGES[view as CoreViewId]?.title ?? 'Rien à afficher'}>

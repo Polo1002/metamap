@@ -4,6 +4,7 @@ import type { MediaItem } from '../types';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import { normalizeText } from '../lib/format';
 import { searchItems } from '../lib/library';
+import { parseQuery } from '../lib/searchQuery';
 import { cn } from '../lib/utils';
 import { Kbd } from './ui/Kbd';
 
@@ -65,7 +66,7 @@ export function CommandPalette({ commands, items, onOpenItem, onClose }: Command
       .sort((a, b) => (words.length > 0 ? b.score - a.score : 0) || a.index - b.index);
     const result: Entry[] = matched.map(({ command }) => ({ key: command.id, section: words.length > 0 && matched.length > 0 ? 'Résultats' : command.section, command }));
     if (normalized.length >= 2) {
-      for (const item of searchItems(items, query).slice(0, MAX_FILES)) result.push({ key: `file:${item.id}`, section: 'Fichiers', item });
+      for (const item of searchItems(items, parseQuery(query, null)).slice(0, MAX_FILES)) result.push({ key: `file:${item.id}`, section: 'Fichiers', item });
     }
     return result;
   }, [commands, items, query]);

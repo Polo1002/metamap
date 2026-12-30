@@ -6,6 +6,7 @@ import { formatNumber } from '../lib/format';
 import { formatRemaining } from '../lib/readingPace';
 import { SORT_LABELS } from '../lib/settings';
 import { cn, isTyping } from '../lib/utils';
+import { isDesktopApp } from '../platform/desktop';
 import { Button, IconButton } from './ui/Button';
 
 interface FolderPickerProps {
@@ -141,7 +142,7 @@ export default function TopBar(props: TopBarProps) {
                 event.currentTarget.blur();
               }
             }}
-            placeholder="Rechercher : nom, dossier, mois, appareil, format…"
+            placeholder={isDesktopApp ? 'Rechercher : plage, chien, texte d’un panneau…' : 'Rechercher : nom, dossier, mois, appareil, format…'}
             aria-label="Rechercher dans la bibliothèque"
             className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden"
           />

@@ -53,6 +53,8 @@ export interface Album {
 
 export type CoreViewId =
   | 'all'
+  /** Collections automatiques (application Mac). */
+  | 'explore'
   | 'folders'
   | 'recent'
   | 'favorites'
@@ -64,7 +66,9 @@ export type CoreViewId =
   | 'trash';
 
 export type AlbumViewId = `album:${string}`;
-export type ViewId = CoreViewId | 'settings' | AlbumViewId;
+/** Une collection automatique (lib/collections.ts). */
+export type CollectionViewId = `collection:${string}`;
+export type ViewId = CoreViewId | 'settings' | AlbumViewId | CollectionViewId;
 
 export type NavSection = 'main' | 'collections' | 'bottom';
 

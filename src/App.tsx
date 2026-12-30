@@ -23,6 +23,7 @@ import { CommandPalette, type Command } from './components/CommandPalette';
 import { DragGhost } from './components/DragGhost';
 import { DropOverlay } from './components/EmptyStates';
 import { ViewerFallback, ViewFallback } from './components/Fallbacks';
+import { ExploreView } from './components/ExploreView';
 import FoldersView from './components/FoldersView';
 import { GalleryPage } from './components/GalleryPage';
 import { ItemContextMenu, type ContextTarget } from './components/ItemContextMenu';
@@ -75,7 +76,7 @@ export default function App() {
   const galleryAreaRef = useRef<HTMLDivElement>(null);
 
   const data = useViewData(library, requestedView, filters, deferredQuery, settings.sort);
-  const { view, currentAlbum, active, trashed, sorted, itemsById, isGalleryView, isPlaces, hasLibrary } = data;
+  const { view, currentAlbum, collection, active, trashed, sorted, itemsById, isGalleryView, isPlaces, hasLibrary, shownQuery } = data;
   const { favorites, albums, hidden } = library;
   const selector = useSelection(sorted);
   const { selection, setSelection, selectionRef, selectedIds, toggleSelect, clearSelection, leaveSelectionIfAll } = selector;
@@ -236,7 +237,7 @@ export default function App() {
   // Rendu
   // ---------------------------------------------------------------------------
 
-  const title = currentAlbum ? currentAlbum.name : view === 'settings' ? 'Réglages' : NAV_LABELS[view as CoreViewId];
+  const title = currentAlbum ? currentAlbum.name : collection ? collection.name : view === 'settings' ? 'Réglages' : NAV_LABELS[view as CoreViewId];
   const allSelectedFavorites = selectedIds.length > 0 && selectedIds.every((id) => favorites.has(id));
 
   // Barre d'état : ce qui est affiché, ou ce qui est sélectionné.
@@ -246,13 +247,13 @@ export default function App() {
       return `${formatCount(selection.size, 'élément sélectionné', 'éléments sélectionnés')} sur ${sorted.length.toLocaleString('fr-FR')}, ${formatBytes(size)}`;
     }
     const size = formatBytes(sorted.reduce((sum, item) => sum + item.size, 0));
-    if (deferredQuery) return `${formatCount(sorted.length, 'résultat')} pour « ${deferredQuery} », ${size}`;
+    if (shownQuery) return `${formatCount(sorted.length, 'résultat')} pour « ${shownQuery} », ${size}`;
     if (hasFilters(filters)) return `${sorted.length.toLocaleString('fr-FR')} sur ${formatCount(data.viewItems.length, 'élément')} avec les filtres, ${size}`;
     const videos = sorted.filter((item) => item.kind === 'video').length;
     const photos = sorted.length - videos;
     const detail = photos > 0 && videos > 0 ? ` : ${formatCount(photos, 'photo')} et ${formatCount(videos, 'vidéo')}` : '';
     return `${formatCount(sorted.length, 'élément')}${detail}, ${size}`;
-  }, [selection, selectedIds, itemsById, sorted, deferredQuery, filters, data.viewItems.length]);
+  }, [selection, selectedIds, itemsById, sorted, shownQuery, filters, data.viewItems.length]);
 
   const renderContent = () => {
     if (view === 'settings') {
@@ -282,6 +283,16 @@ export default function App() {
           onForgetFolder={library.forgetFolder}
           organizer={isDesktopApp ? library.organizer : undefined}
           reading={library.importStatus !== null}
+        />
+      );
+    }
+    if (view === 'explore' && hasLibrary) {
+      return (
+        <ExploreView
+          collections={data.collections}
+          analysis={settings.analysis}
+          onResume={() => setSettings((current) => ({ ...current, analysis: true }))}
+          onOpen={(id) => navigate(`collection:${id}`)}
         />
       );
     }
@@ -338,6 +349,7 @@ export default function App() {
         onAddFolder={openFolderPicker}
         view={view}
         currentAlbum={currentAlbum}
+        collection={collection}
         viewItems={data.viewItems}
         filtered={data.filtered}
         sorted={sorted}
@@ -346,7 +358,7 @@ export default function App() {
         filters={filters}
         filterCounts={data.filterCounts}
         onFiltersChange={setFilters}
-        query={deferredQuery}
+        query={shownQuery}
         sort={settings.sort}
         tileSize={settings.tileSize}
         badges={settings.badges}
@@ -361,6 +373,7 @@ export default function App() {
         onEmptyTrash={() => void actions.emptyTrash()}
         onRenameAlbum={() => void actions.renameAlbum()}
         onDeleteAlbum={() => void actions.deleteAlbum()}
+        onExplore={() => navigate('explore')}
       />
     );
   };
@@ -464,6 +477,11 @@ export default function App() {
             placeNames={settings.placeNames}
             onCopySaved={(written, original) => void library.addWrittenFile(written, original)}
             onEditPlace={(item) => setPlaceTarget([item.id])}
+            onSearch={(text) => {
+              setViewer(null);
+              setView('all');
+              setQuery(text);
+            }}
           />
         </ErrorBoundary>
       )}

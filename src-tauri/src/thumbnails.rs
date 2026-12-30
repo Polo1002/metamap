@@ -546,6 +546,9 @@ fn prepare_one(
     let key = cache_key(path, &metadata, job.size);
     let shard = shard_dir(root, &key);
     let thumbnail_missing = thumbnail_wanted && find_cached(&shard, &key).is_none();
+    if job.analyse && analysis.stopped().is_none() {
+        vision::wait_for_text_reader();
+    }
     let claim = if job.analyse {
         analysis.claim(&job.path, path, &metadata)
     } else {

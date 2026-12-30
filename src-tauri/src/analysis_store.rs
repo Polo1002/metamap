@@ -4,8 +4,10 @@
 //! Tout peut être refait à partir des photos : ce fichier n'entre ni dans les sauvegardes de la
 //! bibliothèque ni dans les exports, et une base illisible est simplement recommencée.
 
-use crate::vision::Findings;
+use crate::analysis_search::{Index, Query, level};
+use crate::vision::{Face, Findings, Label};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -96,6 +98,21 @@ pub struct Store {
     connection: Connection,
     path: PathBuf,
     version: i64,
+    /// Pour chercher dans les résultats ; chargé à la première recherche.
+    index: Option<Index>,
+}
+
+/// Ce que l'analyse sait d'une photo (panneau d'informations).
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Details {
+    /// Mots d'Apple assez sûrs, en anglais, du plus sûr au moins sûr.
+    pub labels: Vec<String>,
+    pub text: String,
+    pub codes: Vec<String>,
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(json: &str) -> Vec<T> {
+    serde_json::from_str(json).unwrap_or_default()
 }
 
 impl Store {
@@ -114,7 +131,58 @@ impl Store {
             connection,
             path: path.to_path_buf(),
             version: ANALYSIS_VERSION * 1000 + engine,
+            index: None,
         })
+    }
+
+    /// Photos qui répondent à chaque recherche, de la plus belle à la moins belle.
+    pub fn find(&mut self, queries: &[Query]) -> rusqlite::Result<Vec<Vec<String>>> {
+        if self.index.is_none() {
+            self.index = Some(self.read_index()?);
+        }
+        let index = self.index.get_or_insert_default();
+        Ok(queries.iter().map(|query| index.find(query)).collect())
+    }
+
+    fn read_index(&self) -> rusqlite::Result<Index> {
+        let mut index = Index::default();
+        let mut statement = self.connection.prepare(
+            "SELECT path, labels, text, codes, faces, beauty FROM photos JOIN contents USING (id)",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let text = |column: usize| row.get_ref(column)?.as_str().map_err(rusqlite::Error::from);
+            index.put(
+                text(0)?,
+                &from_json::<Label>(text(1)?),
+                text(2)?,
+                &from_json::<String>(text(3)?),
+                &from_json::<Face>(text(4)?),
+                row.get(5)?,
+            );
+        }
+        Ok(index)
+    }
+
+    pub fn details(&self, path: &str) -> rusqlite::Result<Option<Details>> {
+        self.connection
+            .prepare(
+                "SELECT labels, text, codes FROM photos JOIN contents USING (id) WHERE path = ?1",
+            )?
+            .query_row([path], |row| {
+                let labels: String = row.get(0)?;
+                let codes: String = row.get(2)?;
+                Ok(Details {
+                    labels: from_json::<Label>(&labels)
+                        .into_iter()
+                        .filter(|label| level(label) > 0)
+                        .map(|label| label.name)
+                        .collect(),
+                    text: row.get(1)?,
+                    codes: from_json(&codes),
+                })
+            })
+            .optional()
     }
 
     fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -211,6 +279,9 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        if let Some(index) = &mut self.index {
+            index.follow(&old_path, path, moved);
+        }
         Ok(true)
     }
 
@@ -276,6 +347,12 @@ impl Store {
             }
         }
         transaction.commit()?;
+        if let Some(index) = &mut self.index {
+            match found {
+                Some(found) => index.put_findings(path, found),
+                None => index.remove(path),
+            }
+        }
         Ok(complete)
     }
 
@@ -348,6 +425,9 @@ impl Store {
             transaction.execute("DELETE FROM attempts WHERE path = ?1", [path])?;
         }
         transaction.commit()?;
+        if let Some(index) = &mut self.index {
+            missing.iter().for_each(|path| index.remove(path));
+        }
         Ok(missing.len())
     }
 
@@ -602,6 +682,124 @@ mod tests {
         // Un essai réussi efface l'ardoise.
         assert!(store.save(&path, state, &mark, Some(&found("lu"))).unwrap());
         assert!(!store.save(&path, state, &mark, Some(&partial)).unwrap());
+    }
+
+    #[test]
+    fn la_recherche_suit_ce_qui_change() {
+        let bench = Bench::new("recherche");
+        let (path, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let mut store = bench.store();
+        store
+            .save(&path, state, &mark, Some(&found("Rue des Tilleuls")))
+            .unwrap();
+        let look = |store: &mut Store| {
+            let text = Query {
+                text: "tilleul".into(),
+                ..Query::default()
+            };
+            store.find(&[text, Query::default()]).unwrap()
+        };
+        // Lue dans la base, puis tenue à jour en mémoire.
+        assert_eq!(look(&mut store), [vec![path.clone()], vec![]]);
+        let (other, other_state, other_mark) = bench.photo("b.jpg", b"bbbb");
+        store
+            .save(&other, other_state, &other_mark, Some(&found("tilleul")))
+            .unwrap();
+        assert_eq!(look(&mut store)[0], [path.clone(), other.clone()]);
+        let moved = bench.0.join("photos/c.jpg");
+        fs::rename(&path, &moved).unwrap();
+        let moved = moved.to_string_lossy().into_owned();
+        assert!(store.adopt(&moved, state, &mark).unwrap());
+        assert_eq!(look(&mut store)[0], [other.clone(), moved.clone()]);
+        fs::remove_file(&other).unwrap();
+        store
+            .forget_missing(&HashSet::new(), std::slice::from_ref(&bench.0))
+            .unwrap();
+        assert_eq!(look(&mut store)[0], std::slice::from_ref(&moved));
+        // La base rouverte dit la même chose.
+        drop(store);
+        let mut store = bench.store();
+        assert_eq!(look(&mut store)[0], std::slice::from_ref(&moved));
+        assert_eq!(
+            store.details(&moved).unwrap().unwrap().text,
+            "Rue des Tilleuls"
+        );
+        assert_eq!(store.details(&other).unwrap(), None);
+        store.save(&moved, state, &mark, None).unwrap();
+        assert!(look(&mut store)[0].is_empty());
+    }
+
+    /// `cargo test --release --lib grande_base -- --ignored --nocapture`
+    #[test]
+    #[ignore = "mesure"]
+    fn grande_base() {
+        let bench = Bench::new("grande");
+        let mut store = bench.store();
+        let label = |name: String| Label {
+            name,
+            confidence: 0.6,
+            trust: 2,
+        };
+        let labels: Vec<Vec<Label>> = (0..50)
+            .map(|kind| {
+                (0..12)
+                    .map(|n| label(format!("mot{}", (kind * 7 + n * 13) % 400)))
+                    .collect()
+            })
+            .collect();
+        store.connection.execute_batch("BEGIN").unwrap();
+        for id in 0..77_000_i64 {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO photos (id, path, size, modified, version, mark, readable, beauty) VALUES (?1, ?2, 1, 1, 1, x'00', 1, 0.5)",
+                    params![id, format!("/Users/exemple/Images/2024/2024-07/IMG_{id}.HEIC")],
+                )
+                .unwrap();
+            let text = if id % 4 == 0 {
+                "Boulangerie du marché ouverte le dimanche matin de 7 h à 13 h ".repeat(5)
+            } else {
+                String::new()
+            };
+            store
+                .connection
+                .execute(
+                    "INSERT INTO contents (id, labels, faces, codes, text) VALUES (?1, ?2, '[]', '[]', ?3)",
+                    params![id, serde_json::to_string(&labels[(id % 50) as usize]).unwrap(), text],
+                )
+                .unwrap();
+        }
+        store.connection.execute_batch("COMMIT").unwrap();
+        let ask = |store: &mut Store, name: &str, query: Query| {
+            let start = std::time::Instant::now();
+            let count = store.find(&[query]).unwrap()[0].len();
+            println!("{name} : {count} photos en {:?}", start.elapsed());
+        };
+        ask(&mut store, "première recherche", Query::default());
+        ask(
+            &mut store,
+            "contenu",
+            Query {
+                labels: vec!["mot13".into()],
+                ..Query::default()
+            },
+        );
+        ask(
+            &mut store,
+            "texte trouvé",
+            Query {
+                text: "dimanche".into(),
+                ..Query::default()
+            },
+        );
+        ask(
+            &mut store,
+            "texte absent",
+            Query {
+                text: "introuvable".into(),
+                ..Query::default()
+            },
+        );
     }
 
     #[test]

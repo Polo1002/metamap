@@ -7,7 +7,7 @@ import { formatCount } from '../lib/format';
 import { NAV_LABELS, SORT_LABELS } from '../lib/settings';
 
 /** Vues proposées dans « Aller à », dans l'ordre de la barre latérale par défaut. */
-const PALETTE_VIEWS: CoreViewId[] = ['all', 'places', 'folders', 'favorites', 'recent', 'photos', 'videos', 'screenshots', 'duplicates', 'trash'];
+const PALETTE_VIEWS: CoreViewId[] = ['all', 'explore', 'places', 'folders', 'favorites', 'recent', 'photos', 'videos', 'screenshots', 'duplicates', 'trash'];
 
 export interface CommandContext {
   albums: Album[];
@@ -44,6 +44,7 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
 export function buildPaletteCommands(context: CommandContext): Command[] {
   const commands: Command[] = [];
   for (const id of PALETTE_VIEWS) {
+    if (id === 'explore' && !context.desktop) continue;
     const Icon = NAV_ICONS[id];
     commands.push({ id: `go:${id}`, section: 'Aller à', label: NAV_LABELS[id], icon: <Icon />, run: () => context.go(id) });
   }
