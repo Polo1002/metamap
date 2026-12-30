@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MediaItem } from '../types';
-import { groupByFingerprint, looksLikeCopy, onSeveralVolumes, pickKeeper, sameSizeCandidates, wastedBytes } from './duplicates';
+import { currentGroups, groupByFingerprint, looksLikeCopy, onSeveralVolumes, pickKeeper, sameSizeCandidates, wastedBytes } from './duplicates';
 
 const item = (id: string, size: number, extra: Partial<MediaItem> = {}) =>
   ({ id, name: id.split('/').pop(), size, lastModified: 1000, file: { path: null }, ...extra }) as MediaItem;
@@ -62,22 +62,31 @@ describe('copies sur plusieurs disques', () => {
       ['Sauvegarde/Bis/a.jpg', 'Sauvegarde/a.jpg'],
     ]);
     expect(new Set(groups.map((group) => group.key)).size).toBe(2);
-    const kept = groups.map((group) => pickKeeper(group, { favorites: new Set(), inAlbums: new Set() }).id).sort();
+    const kept = groups.map((group) => pickKeeper(group).id).sort();
     expect(kept).toEqual(['Photos/a.jpg', 'Sauvegarde/a.jpg']);
   });
 });
 
 describe('pickKeeper', () => {
-  const none = { favorites: new Set<string>(), inAlbums: new Set<string>() };
+  const keep = (ids: string[], hasCompanions?: (id: string) => boolean) => pickKeeper({ key: 'k', items: ids.map((id) => item(id, 5)) }, hasCompanions).id;
 
-  it('préfère le favori, puis le nom d’origine, puis le dossier le moins profond, puis le plus ancien', () => {
-    const original = item('Photos/2024/IMG_1.jpg', 5);
-    const copy = item('Photos/IMG_1 (1).jpg', 5);
-    const deep = item('Photos/2024/Vacances/IMG_1.jpg', 5, { lastModified: 1 });
-    const group = { key: 'k', items: [copy, deep, original] };
-    expect(pickKeeper(group, none).id).toBe('Photos/2024/IMG_1.jpg');
-    expect(pickKeeper(group, { ...none, favorites: new Set([deep.id]) }).id).toBe(deep.id);
-    expect(pickKeeper({ key: 'k', items: [deep, item('Photos/2024/Autre/IMG_1.jpg', 5, { lastModified: 9 })] }, none).id).toBe(deep.id);
+  it('préfère le dossier le plus parlant, puis le nom d’origine, puis le dossier le moins profond', () => {
+    expect(keep(['Photos/DCIM/IMG_1.jpg', 'Photos/Bruges/IMG_1.jpg'])).toBe('Photos/Bruges/IMG_1.jpg');
+    expect(keep(['Photos/Vacances/IMG_1.jpg', 'Photos/20190420_Bruges/Zoé/IMG_1.jpg'])).toBe('Photos/20190420_Bruges/Zoé/IMG_1.jpg');
+    expect(keep(['Photos/IMG_1 (1).jpg', 'Photos/2024/IMG_1.jpg'])).toBe('Photos/2024/IMG_1.jpg');
+    expect(keep(['Photos/2024/07/IMG_1.jpg', 'Photos/2024/IMG_1.jpg'])).toBe('Photos/2024/IMG_1.jpg');
+    expect(keep(['Photos/b/IMG_1.jpg', 'Photos/a/IMG_1.jpg'])).toBe('Photos/a/IMG_1.jpg');
+  });
+
+  it('garde d’abord la copie qui a ses fichiers d’informations', () => {
+    expect(keep(['Photos/20190420_Bruges/IMG_1.jpg', 'Photos/DCIM/IMG_1.jpg'], (id) => id.includes('DCIM'))).toBe('Photos/DCIM/IMG_1.jpg');
+  });
+
+  it('garde la photo et la vidéo d’une Live Photo dans le même dossier', () => {
+    const dirs = ['Photos/DCIM', 'Photos/Bruges', 'Photos/Bruges/Copie'];
+    const photo = keep(dirs.map((dir) => `${dir}/IMG_1.HEIC`));
+    const video = keep([...dirs].reverse().map((dir) => `${dir}/IMG_1.MOV`));
+    expect(photo.replace('.HEIC', '')).toBe(video.replace('.MOV', ''));
   });
 
   it('reconnaît les noms de copies', () => {
@@ -88,5 +97,19 @@ describe('pickKeeper', () => {
     expect(looksLikeCopy('IMG_1.jpg')).toBe(false);
     expect(looksLikeCopy('Photo-2.jpg')).toBe(false);
     expect(looksLikeCopy('Copie de nuit.jpg')).toBe(false);
+  });
+});
+
+describe('currentGroups', () => {
+  it('retire les copies parties, modifiées ou mises à la corbeille', () => {
+    const [a, b, c] = ['P/a.jpg', 'P/b.jpg', 'P/c.jpg'].map((id) => item(id, 5));
+    const group = { key: 'k', items: [a, b, c] };
+    expect(currentGroups([group], [a, b, c])[0].items).toEqual([a, b, c]);
+    expect(currentGroups([group], [a, c])[0].items).toEqual([a, c]);
+    expect(currentGroups([group], [a, { ...c, lastModified: 2 }])).toEqual([]);
+  });
+
+  it('ne compte pas deux fois un même fichier', () => {
+    expect(sameSizeCandidates([onDisk('Photos/a.jpg', '/Users/p/Photos/a.jpg'), onDisk('Tout/Photos/a.jpg', '/Users/p/Photos/a.jpg')])).toEqual([]);
   });
 });

@@ -139,7 +139,6 @@ mod image {
         kCGImageSourceShouldCache,
     };
     use std::fs::File;
-    use std::io::Read;
     use std::path::Path;
 
     type Dict = CFDictionary<CFString, CFType>;
@@ -173,20 +172,41 @@ mod image {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Début du fichier lu d'abord : il contient presque toujours toutes les informations.
-    const HEAD_BYTES: u64 = 256 * 1024;
+    /// Début du fichier lu d'abord : il contient presque toujours toutes les informations. La suite n'est
+    /// lue que s'il en manque.
+    const HEAD_BYTES: [usize; 2] = [128 * 1024, 256 * 1024];
 
     /// Début d'un JPEG, s'il contient toutes ses informations : elles précèdent l'image elle-même,
     /// annoncée par un marqueur SOF. ImageIO, à qui l'on donne le fichier, le lit presque en entier :
     /// sur un disque dur, c'est trois à quatre fois plus long.
+    ///
+    /// Une seule grande lecture, sans lecture anticipée : beaucoup de petites, avec plusieurs fichiers à la
+    /// fois, font sauter la tête d'un disque dur de l'un à l'autre (deux à trois fois plus lent, mesuré).
     pub(super) fn jpeg_head(path: &Path) -> Option<Vec<u8>> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::FileExt;
+        let file = File::open(path).ok()?;
+        // SAFETY : descripteur ouvert. En cas de refus, la lecture est seulement moins rapide.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 0) };
         let mut head = Vec::new();
-        File::open(path)
-            .ok()?
-            .take(HEAD_BYTES)
-            .read_to_end(&mut head)
-            .ok()?;
-        header_is_complete(&head).then_some(head)
+        for wanted in HEAD_BYTES {
+            let mut filled = head.len();
+            head.resize(wanted, 0);
+            while filled < wanted {
+                match file.read_at(&mut head[filled..], filled as u64).ok()? {
+                    0 => break,
+                    read => filled += read,
+                }
+            }
+            head.truncate(filled);
+            if header_is_complete(&head) {
+                return Some(head);
+            }
+            if filled < wanted {
+                return None;
+            }
+        }
+        None
     }
 
     /// Suit les segments du JPEG jusqu'au marqueur SOF (dimensions), qui doit être entier.

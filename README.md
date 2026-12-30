@@ -42,7 +42,11 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 - **Palette de commandes (⌘K)** : aller à une vue ou un album, trier, changer le thème ou la taille des vignettes, exporter, ouvrir un fichier par son nom. `?` affiche l'aide des raccourcis.
 - **Export des informations** en CSV (tableur Excel ou Numbers en français) : nom, dossier, date, appareil, objectif, réglages, dimensions, durée, codec, coordonnées, ville, lieu ajouté à la main, taille, favori, albums.
 - **Lieu ajouté à la main** pour une photo sans GPS (appareil photo, scan) ou au GPS faux : sur la carte, par une ville de la liste hors ligne, ou comme une photo prise peu avant ou après (MetaMap la propose). Le lieu est gardé dans MetaMap, le fichier n'est pas modifié. Depuis le panneau d'informations ou le clic droit, pour une ou plusieurs photos.
-- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée deux fois, sous un autre nom ou dans un autre dossier). Seuls les fichiers de même taille sont comparés, par empreinte SHA-256. Une copie est gardée par groupe (le favori, l'original plutôt que « (1) », la moins enfouie) ; les autres partent à la corbeille en un clic. Dans l'application Mac, chaque disque est comparé à part : une copie gardée sur un autre disque sert peut-être de sauvegarde, elle n'est jamais proposée.
+- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée plusieurs fois, sous un autre nom ou dans un autre dossier). Les groupes s'affichent pendant la recherche, qu'on peut arrêter puis reprendre.
+  - *La copie gardée* est celle qui a ses fichiers d'informations (`.xmp`, `.aae`, `.json`), puis celle du dossier le plus parlant (`20190420_Bruges` plutôt que `DCIM`), l'original plutôt que « (1) », la moins enfouie. On peut en choisir une autre.
+  - *Elle reprend ce que les autres ont en plus* : favori, albums, lieu ajouté et, dans l'application Mac, étiquettes et commentaires du Finder, et la plus ancienne date de fichier plausible (ni 1er janvier 1980, ni date d'avant la prise de vue). Son contenu n'est jamais modifié.
+  - *Ce qui se contredit est mis à part* (lieux ajoutés différents, étiquettes différentes, fichiers d'informations différents) : ces groupes sont signalés et ne partent pas avec « Mettre les copies en trop à la corbeille ».
+  - *Sans risque* : avant toute mise à la corbeille, l'application Mac vérifie que chaque fichier n'a pas changé et compare en entier ceux de plus de 4 Mo. ⌘Z remet tout en place, dates et étiquettes comprises. Chaque disque est comparé à part : une copie gardée sur un autre disque sert peut-être de sauvegarde, elle n'est jamais proposée.
 - **Barre d'état** : nombre d'éléments, photos et vidéos, poids total, et résumé de la sélection, des filtres ou de la recherche.
 - **Dossiers** : arborescence avec masquage des sous-dossiers ; rouvrir un dossier ne relit que les fichiers ajoutés ou modifiés. Dans l'application Mac, les dossiers sont **suivis en direct** : une photo ajoutée, renommée ou supprimée dans le Finder apparaît ou disparaît aussitôt.
 - **Pictogrammes de contrôle** : résolution (8K, moins de 4K), lieu manquant, métadonnées pauvres ; affichés au survol, ou en permanence (Réglages).
@@ -93,7 +97,7 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
   - *Fichiers liés déplacés ensemble* : photo brute et JPEG, Live Photo, retouches (`.xmp`, `.aae`), vidéo de drone et `.srt`, informations de Google Photos (`.json`).
   - *Sans risque* : aucun fichier n'est remplacé, copié ni supprimé, et un journal écrit avant le premier déplacement permet de tout remettre en place, même après avoir quitté MetaMap. Favoris, albums, corbeille et lieux ajoutés suivent les fichiers, y compris si l'application s'arrête en plein rangement.
 - **Lecture rapide** : les informations des photos (ImageIO) et des vidéos (structure MP4 / QuickTime lue en Rust) sont lues par l'application, sur plusieurs cœurs, 64 fichiers à la fois : 10 000 fichiers en 2,5 s au lieu de 9,5 s. La lecture dans la page (exifr, MediaInfo) ne sert plus que pour les autres formats (MKV, AVI, WebM…).
-- **Lecture qui reprend** : pendant une longue lecture, ce qui est lu est gardé toutes les 5 secondes. Arrêtée, ou interrompue par la fermeture de l'application, elle repart de là où elle en était. Le temps restant est affiché.
+- **Lecture qui reprend** : pendant une longue lecture, ce qui est lu est gardé toutes les 5 secondes. Arrêtée, ou interrompue par la fermeture de l'application, elle repart de là où elle en était. Le temps restant est affiché, et les nouvelles photos apparaissent au fur et à mesure, même si le dossier en contient d'autres déjà ouverts. La première lecture d'un disque dur reste longue (quelques dizaines de fichiers par seconde) ; les suivantes ne relisent que ce qui a changé.
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
 - **Vignettes préparées à l'avance** : sur secteur, celles de toute la bibliothèque sont fabriquées en arrière-plan (vue affichée d'abord, puis de la plus récente à la plus ancienne), en basse priorité et seulement quand l'écran ne demande rien. Pause sur batterie, en mode économie d'énergie, et avant de dépasser la place prévue. L'avancement est affiché dans les Réglages.
 - **Photos HEIC affichées directement**, sans conversion.
@@ -227,7 +231,7 @@ src/
 ├── workers/thumbnail.worker.ts  Vignette d'une photo fabriquée hors de la page (web)
 ├── hooks/
 │   ├── useLibrary.ts       Bibliothèque : import en file d'attente, dossiers suivis en direct
-│   ├── library/            Favoris, corbeille, albums et lieux ajoutés (useCollections), pile d'annulation ⌘Z (useUndoStack), rangement en dossiers (useOrganizer), fichiers déplacés à retrouver (useFileTracking)
+│   ├── library/            Favoris, corbeille, albums et lieux ajoutés (useCollections), pile d'annulation ⌘Z (useUndoStack), rangement en dossiers (useOrganizer), fichiers déplacés à retrouver (useFileTracking), doublons à réunir (useDuplicates)
 │   ├── useViewData.ts      Éléments de la vue : filtres, recherche, tri, regroupement, nombres
 │   ├── useSelection.ts     Sélection (clic, Maj, mois, rectangle)
 │   ├── useItemActions.ts   Actions sur des éléments : albums, corbeille, export, copie
@@ -259,9 +263,13 @@ src/
 │   ├── exportCsv.ts        Export des informations en CSV (testé)
 │   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
 │   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
+│   ├── duplicateMerge.ts   Ce que la copie gardée reprend des autres, et ce qui se contredit (testé)
+│   ├── duplicateSearch.ts  Recherche des doublons par petits lots
+│   ├── printCache.ts       Empreintes gardées d'une session à l'autre (IndexedDB)
+│   ├── clocks.ts           Dates plausibles : horloges jamais réglées écartées
 │   ├── fileMarks.ts        Repères des fichiers mis à la corbeille : taille et prise de vue (testés)
-│   ├── fingerprint.ts      Empreinte du contenu (Rust sur Mac, morceaux SHA-256 dans le navigateur)
-│   ├── fileIdentity.ts     Empreinte rapide, pour reconnaître un fichier déplacé (testée)
+│   ├── fingerprint.ts      Empreinte du contenu entier, dans le navigateur
+│   ├── fileIdentity.ts     Empreinte rapide, pour reconnaître un fichier déplacé ou en double (testée)
 │   ├── fileTracking.ts     Nouvelle place d'un fichier déplacé ou renommé (testée)
 │   ├── copyGroups.ts       Fichiers à copier ensemble (testés)
 │   ├── exifBlock.ts        Métadonnées reprises dans une copie retouchée : EXIF, XMP, IPTC (testées)
@@ -295,6 +303,7 @@ src/
 src-tauri/                  Application Mac (Rust)
 ├── src/files.rs            Lecture des dossiers, présence du disque, lecture partielle, Corbeille, écriture sans écrasement, enregistrement d'un export, empreintes SHA-256 (testé)
 ├── src/copy.rs             Copie vérifiée : place, relecture, dates, étiquettes, sans écrasement (testé)
+├── src/duplicates.rs       Copies exactes : dernière comparaison, dates et étiquettes reportées sur celle qu'on garde (testé)
 ├── src/organize.rs         Rangement en vrais dossiers : déplacements sans écrasement, journal, retour en arrière (testé)
 ├── src/watch.rs            Suivi des dossiers en direct (FSEvents de macOS) (testé)
 ├── src/thumbnails.rs       Vignettes (ImageIO, AVFoundation) servies à l'adresse thumb://, gardées sur le disque, préparées à l'avance sur secteur

@@ -1,10 +1,10 @@
 import type { MediaItem } from '../types';
-import { volumeOf } from './paths';
+import { isAlreadySorted, isNamedByUser } from './organize/plan';
+import { basename, dirname, volumeOf } from './paths';
 
 /**
- * Doublons : fichiers au contenu identique, octet pour octet (même empreinte SHA-256), quel que soit
- * leur nom ou leur dossier. Seuls les fichiers de même taille sont comparés : le contenu n'est lu
- * que pour eux.
+ * Doublons : fichiers au contenu identique, quel que soit leur nom ou leur dossier. Seuls les fichiers
+ * de même taille sont comparés : le contenu n'est lu que pour eux (voir duplicateSearch.ts).
  *
  * Chaque disque est traité à part : une copie sur un autre disque est peut-être une sauvegarde, elle
  * n'est jamais proposée à la corbeille.
@@ -18,10 +18,16 @@ export interface DuplicateGroup {
 }
 
 /** Groupes d'éléments de même taille sur un même disque : les seuls qui peuvent être des doublons. */
-export function sameSizeCandidates(items: MediaItem[]): MediaItem[][] {
+export function sameSizeCandidates(items: readonly MediaItem[]): MediaItem[][] {
   const bySize = new Map<string, MediaItem[]>();
+  const seen = new Set<string>();
   for (const item of items) {
     if (item.size <= 0) continue;
+    // Un même fichier affiché deux fois n'est pas une copie : l'effacer « en trop » le perdrait.
+    if (item.file.path) {
+      if (seen.has(item.file.path)) continue;
+      seen.add(item.file.path);
+    }
     const key = `${item.size}:${volumeOf(item.file.path)}`;
     const group = bySize.get(key);
     if (group) group.push(item);
@@ -38,11 +44,14 @@ export const wastedBytes = (group: DuplicateGroup) => group.items[0].size * (gro
 
 const byId = (a: MediaItem, b: MediaItem) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+/** Les groupes qui font perdre le plus de place d'abord. */
+export const byWastedBytes = (a: DuplicateGroup, b: DuplicateGroup) => wastedBytes(b) - wastedBytes(a) || (a.key < b.key ? -1 : 1);
+
 /**
  * Doublons parmi les candidats, d'après les empreintes (absente ou nulle : fichier non comparé ou
- * illisible, laissé de côté). Les groupes qui font perdre le plus de place d'abord.
+ * illisible, laissé de côté).
  */
-export function groupByFingerprint(candidates: MediaItem[][], fingerprints: ReadonlyMap<string, string | null>): DuplicateGroup[] {
+export function groupByFingerprint(candidates: readonly MediaItem[][], fingerprints: ReadonlyMap<string, string | null>): DuplicateGroup[] {
   const groups: DuplicateGroup[] = [];
   for (const sameSize of candidates) {
     const byHash = new Map<string, MediaItem[]>();
@@ -57,7 +66,22 @@ export function groupByFingerprint(candidates: MediaItem[][], fingerprints: Read
       if (items.length > 1) groups.push({ key: `${items[0].size}:${hash}:${volumeOf(items[0].file.path)}`, items: [...items].sort(byId) });
     }
   }
-  return groups.sort((a, b) => wastedBytes(b) - wastedBytes(a) || (a.key < b.key ? -1 : 1));
+  return groups.sort(byWastedBytes);
+}
+
+/**
+ * Groupes trouvés plus tôt, d'après la bibliothèque du moment : une copie mise à la corbeille, partie
+ * ou modifiée depuis en sort.
+ */
+export function currentGroups(groups: readonly DuplicateGroup[], items: readonly MediaItem[]): DuplicateGroup[] {
+  const known = new Map(items.map((item) => [item.id, item]));
+  return groups.flatMap((group) => {
+    const left = group.items.flatMap((item) => {
+      const now = known.get(item.id);
+      return now && now.size === item.size && now.lastModified === item.lastModified ? [now] : [];
+    });
+    return left.length > 1 ? [{ ...group, items: left }] : [];
+  });
 }
 
 /** « IMG_1 (1).jpg », « IMG_1 copie.jpg », « IMG_1 copy 2.jpg », « IMG_1-copie.jpg ». */
@@ -67,26 +91,28 @@ export function looksLikeCopy(name: string): boolean {
   return COPY_MARKER.test(name.replace(/\.[^.]+$/, ''));
 }
 
-export interface KeepContext {
-  favorites: ReadonlySet<string>;
-  /** Éléments rangés dans au moins un album. */
-  inAlbums: ReadonlySet<string>;
+/** Ce que le dossier dit de la photo : « 20190420_Bruges » mieux que « Vacances », mieux que « DCIM ». */
+function folderRank(dir: string): number {
+  if (isAlreadySorted(dir)) return 0;
+  return isNamedByUser(basename(dir)) ? 1 : 2;
 }
 
 /**
- * Copie à garder : celle qui est en favori ou dans un album, puis celle dont le nom n'a pas l'air
- * d'une copie, puis la moins enfouie dans les dossiers, la plus ancienne, et enfin la première par
- * ordre alphabétique.
+ * Copie à garder : celle qui a un fichier d'informations à côté d'elle (« .xmp », « .aae »…), puis celle
+ * du dossier le plus parlant, celle dont le nom n'a pas l'air d'une copie, la moins enfouie dans les
+ * dossiers, et enfin la première par ordre alphabétique.
+ *
+ * Favoris, albums et dates ne comptent pas : ils passent sur la copie gardée (voir duplicateMerge.ts). Et
+ * la photo et la vidéo d'une Live Photo, choisies chacune de leur côté, restent ainsi dans le même dossier.
  */
-export function pickKeeper(group: DuplicateGroup, context: KeepContext): MediaItem {
-  const valued = (item: MediaItem) => (context.favorites.has(item.id) || context.inAlbums.has(item.id) ? 0 : 1);
+export function pickKeeper(group: DuplicateGroup, hasCompanions: (id: string) => boolean = () => false): MediaItem {
   const depth = (item: MediaItem) => item.id.split('/').length;
   return [...group.items].sort(
     (a, b) =>
-      valued(a) - valued(b) ||
+      Number(hasCompanions(b.id)) - Number(hasCompanions(a.id)) ||
+      folderRank(dirname(a.id)) - folderRank(dirname(b.id)) ||
       Number(looksLikeCopy(a.name)) - Number(looksLikeCopy(b.name)) ||
       depth(a) - depth(b) ||
-      a.lastModified - b.lastModified ||
       byId(a, b),
   )[0];
 }

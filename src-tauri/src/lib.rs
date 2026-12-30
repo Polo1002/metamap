@@ -5,6 +5,7 @@
 
 mod bench;
 mod copy;
+mod duplicates;
 mod files;
 mod library;
 mod media_info;
@@ -42,9 +43,10 @@ pub fn run() {
             files::save_next_to,
             copy::copy_files,
             copy::cancel_copy,
+            duplicates::describe_copies,
+            duplicates::unite_copies,
             files::launch_paths,
             files::save_text_file,
-            files::hash_files,
             files::identify_files,
             files::folder_gone,
             files::folder_names,

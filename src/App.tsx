@@ -288,7 +288,15 @@ export default function App() {
     if (view === 'duplicates' && hasLibrary) {
       return (
         <Suspense fallback={null}>
-          <DuplicatesView items={active} favorites={favorites} albums={albums} onOpen={openViewer} onTrash={actions.trashIds} />
+          <DuplicatesView
+            items={active}
+            favorites={favorites}
+            albums={albums}
+            places={library.manualPlaces}
+            duplicates={library.duplicates}
+            reading={library.importStatus !== null}
+            onOpen={openViewer}
+          />
         </Suspense>
       );
     }

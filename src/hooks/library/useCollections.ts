@@ -4,6 +4,7 @@ import { keepMarks, matchesMark, renameMarks, validateMarks, withMarks, type Fil
 import { keepFingerprints, renameFingerprints, validateFingerprints, type Fingerprint, type Fingerprints } from '../../lib/fileTracking';
 import { formatCount } from '../../lib/format';
 import { relinkPlaces, renamePlaceIds, snapshotPlaces, validateManualPlaces, withPlaces, type ManualPlace, type ManualPlaces } from '../../lib/manualPlaces';
+import type { MergePlan } from '../../lib/duplicateMerge';
 import { isStringArray, readStored, usePersistentState } from '../../lib/storage';
 import { createId } from '../../lib/utils';
 import type { ToastInput } from '../../components/ui/Toaster';
@@ -184,6 +185,44 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     [itemsRef, notifyRef, record, setTrashList, setTrashMarks, undoEntry],
   );
 
+  /**
+   * Doublons réunis : favori, albums et lieu ajouté passent à la copie gardée, les autres vont à la
+   * corbeille. Renvoie de quoi tout défaire : l'appelant l'enregistre avec ce qu'il a changé sur le disque.
+   */
+  const uniteCopies = useCallback(
+    (plans: readonly MergePlan[]): { trashed: number; revert: () => void } => {
+      const starred = plans.filter((plan) => plan.favorite).map((plan) => plan.keeper.id);
+      const intoAlbum = new Map<string, string[]>();
+      for (const { albums: joined, keeper } of plans) {
+        for (const { id } of joined) intoAlbum.set(id, [...(intoAlbum.get(id) ?? []), keeper.id]);
+      }
+      const placed = plans.flatMap(({ keeper, place }): Array<[string, ManualPlace]> => (place ? [[keeper.id, place]] : []));
+      const placesBefore = snapshotPlaces(placesRef.current, placed.map(([id]) => id));
+      const extras = plans.flatMap((plan) => plan.extras).filter((item) => !trashRef.current.has(item.id));
+      const extraIds = extras.map((item) => item.id);
+      const editAlbums = (edit: typeof union) => {
+        if (intoAlbum.size === 0) return;
+        setAlbums((previous) => previous.map((album) => (intoAlbum.has(album.id) ? { ...album, mediaIds: edit(album.mediaIds, intoAlbum.get(album.id)!) } : album)));
+      };
+
+      if (starred.length > 0) setFavoriteList((previous) => union(previous, starred));
+      editAlbums(union);
+      if (placed.length > 0) setManualPlaces((previous) => withPlaces(previous, placed));
+      setTrashMarks((previous) => withMarks(previous, extras));
+      setTrashList((previous) => union(previous, extraIds));
+      return {
+        trashed: extraIds.length,
+        revert: () => {
+          setTrashList((previous) => without(previous, extraIds));
+          if (starred.length > 0) setFavoriteList((previous) => without(previous, starred));
+          editAlbums(without);
+          if (placed.length > 0) setManualPlaces((previous) => withPlaces(previous, placesBefore));
+        },
+      };
+    },
+    [setAlbums, setFavoriteList, setManualPlaces, setTrashList, setTrashMarks],
+  );
+
   /** Version web : on ne peut pas supprimer de fichier, on les masque pour de bon. */
   const hidePermanently = useCallback(
     (ids: string[]) => {
@@ -334,6 +373,7 @@ export function useCollections({ record, undoEntry, notifyRef, items, itemsRef }
     purgeIds,
     markTrashed,
     moveToTrash,
+    uniteCopies,
     restore,
     hidePermanently,
     unhideAll,

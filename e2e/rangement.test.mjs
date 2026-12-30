@@ -42,7 +42,7 @@ const FILES = {
 };
 
 /** Faux Mac : ce que l'interface demande à l'application, sur un disque gardé dans la page. */
-function fakeMac({ files, root, delay = 0 }) {
+function fakeMac({ files, root, delay = 0, premier = root, choisi = '/Volumes/Clé USB' }) {
   const MEDIA = /\.(jpe?g|png|mp4|mov)$/i;
   const load = (key, fallback) => JSON.parse(localStorage.getItem(`faux-${key}`) ?? 'null') ?? fallback;
   const save = (key, value) => localStorage.setItem(`faux-${key}`, JSON.stringify(value));
@@ -60,6 +60,7 @@ function fakeMac({ files, root, delay = 0 }) {
       disk[path] = { contenu: `${path} ${Date.now()}`, ...info };
       save('disque', disk);
     },
+    fiche: (path) => disk[path],
     /** Dans le Finder, sans passer par MetaMap. */
     deplace: (from, to) => move([{ from, to }]),
     /** Vrai : le disque est débranché. */
@@ -109,15 +110,15 @@ function fakeMac({ files, root, delay = 0 }) {
       Object.assign(values, many);
       save('bibliotheque', values);
     },
-    launch_paths: () => (values.folders && JSON.parse(values.folders).length > 0 ? [] : [root]),
-    scan_folder: () => load('debranche', false) ? Promise.reject('missing') : ({
-      root,
-      name: 'Photos',
+    launch_paths: () => (values.folders && JSON.parse(values.folders).length > 0 ? [] : [premier]),
+    scan_folder: ({ path }) => load('debranche', false) ? Promise.reject('missing') : ({
+      root: path,
+      name: path.split('/').pop(),
       device: 1,
       files: Object.keys(disk)
-        .filter((rel) => MEDIA.test(rel))
+        .filter((rel) => MEDIA.test(rel) && `${root}/${rel}`.startsWith(`${path}/`))
         .sort()
-        .map((rel) => ({ rel, size: disk[rel].taille ?? 1000, modified: 1_700_000_000_000 })),
+        .map((rel) => ({ rel: `${root}/${rel}`.slice(path.length + 1), size: disk[rel].taille ?? 1000, modified: disk[rel].modifie ?? 1_700_000_000_000 })),
       unreadable: [],
     }),
     folder_covers: ({ root: base, path }) => path.startsWith(base),
@@ -156,13 +157,30 @@ function fakeMac({ files, root, delay = 0 }) {
     },
     prepare_thumbnails: () => ({ done: 0, total: 0, paused: null }),
     identify_files: ({ paths }) => paths.map((path) => disk[path.slice(root.length + 1)]?.contenu ?? null),
+    describe_copies: ({ paths }) => paths.map((path) => {
+      const { modifie = 1_700_000_000_000, etiquettes = {} } = disk[path.slice(root.length + 1)];
+      const date = { seconds: modifie / 1000, nanos: 0 };
+      return { created: date, modified: date, marks: etiquettes };
+    }),
+    // Seul le fichier gardé change ; un groupe dont une copie est abîmée est refusé.
+    unite_copies: ({ groups }) => groups.map(({ keep, others, modified, marks, unmark = [] }) => {
+      const file = disk[keep.path.slice(root.length + 1)];
+      const all = [keep, ...others].map(({ path }) => disk[path.slice(root.length + 1)]);
+      if (all.some((copy) => copy.abime)) return { problem: 'different', message: 'abîmé', modified: keep.modified };
+      if (modified) file.modifie = modified.seconds * 1000;
+      file.etiquettes = { ...file.etiquettes };
+      for (const { from, name } of marks) file.etiquettes[name] = disk[from.slice(root.length + 1)].etiquettes[name];
+      for (const name of unmark) delete file.etiquettes[name];
+      save('disque', disk);
+      return { problem: null, message: null, modified: file.modifie ?? keep.modified };
+    }),
     folder_gone: () => false,
     folder_names: ({ paths }) => paths.map((path) => Object.keys(disk).filter((rel) => `${root}/${parent(rel)}` === path).map((rel) => rel.split('/').pop())),
     'plugin:event|listen': ({ event, handler }) => {
       listeners.set(event, handler);
       return handler;
     },
-    'plugin:dialog|open': () => '/Volumes/Clé USB',
+    'plugin:dialog|open': () => choisi,
     copy_files: ({ groups, destination }) => {
       window.fauxMac.copies.push({ groups: groups.map((group) => group.map((path) => path.slice(root.length + 1))), destination });
       return new Promise((resolve) => {
@@ -445,6 +463,95 @@ test('copie dans un dossier', async (t) => {
     await page.getByText('Copie arrêtée : ce qui est déjà copié est complet.').waitFor();
   });
 
+  assert.deepEqual(pageErrors, []);
+});
+
+test('doublons réunis', async (t) => {
+  const COPY = `${PHONE}/IMG_0003.JPG`;
+  const KEPT = 'Archives/20190420_Bruges/IMG_0003.JPG';
+  const files = {
+    // Même photo : l'une est un favori et a la bonne date, l'autre est dans le dossier le plus parlant.
+    [COPY]: { contenu: 'a', taille: 6_000_000, date: null, modifie: Date.UTC(2019, 3, 20, 12), etiquettes: { 'com.apple.metadata:_kMDItemUserTags': 'rouge' } },
+    [KEPT]: { contenu: 'a', taille: 6_000_000, date: null, modifie: Date.UTC(2022, 0, 5, 12) },
+    'Sauvegarde/IMG_0003.JPG': { contenu: 'a', taille: 6_000_000, date: null, modifie: Date.UTC(1980, 0, 1, 12) },
+    // Étiquettes différentes : à vérifier.
+    'Un/IMG_0010.JPG': { contenu: 'b', taille: 2000, date: '2020:01:01 10:00:00', etiquettes: { 'com.apple.metadata:_kMDItemUserTags': 'bleu' } },
+    'Deux/IMG_0010.JPG': { contenu: 'b', taille: 2000, date: '2020:01:01 10:00:00', etiquettes: { 'com.apple.metadata:_kMDItemUserTags': 'vert' } },
+    // Semblables à la recherche, différents une fois lus en entier.
+    'Un/IMG_0011.JPG': { contenu: 'c', taille: 9_000_000, date: '2020:01:02 10:00:00', abime: true },
+    'Deux/IMG_0011.JPG': { contenu: 'c', taille: 9_000_000, date: '2020:01:02 10:00:00', abime: true },
+    'Un/IMG_0012.JPG': { taille: 2000, date: '2020:01:03 10:00:00' },
+  };
+  const file = (path) => page.evaluate((key) => window.fauxMac.fiche(key), path);
+  const trash = () => page.evaluate(() => JSON.parse(window.fauxMac.bibliotheque.trash ?? '[]').sort());
+
+  await t.test('montre ce que la copie gardée reprend, et met à part ce qui se contredit', async () => {
+    await openMac({ files });
+    await page.waitForFunction(() => document.querySelectorAll('[data-id]').length > 0);
+    await page.locator('aside[aria-label="Navigation"] button', { hasText: 'Doublons' }).click();
+    await page.getByText('3 copies en trop, 20 Mo et 1 groupe à vérifier').waitFor();
+    const group = page.getByRole('region', { name: 'Doublons de IMG_0003.JPG' });
+    await group.getByText('La copie gardée reprendra des autres : favori, étiquettes du Finder, date du 20 avril 2019.').waitFor();
+    assert.equal(await group.getByRole('listitem').filter({ hasText: 'Gardée' }).getByText('Photos/Archives/20190420_Bruges').count(), 1);
+    await page.getByText('À vérifier. Les étiquettes ou les commentaires du Finder diffèrent').waitFor();
+    await capture('20-doublons');
+  });
+
+  await t.test('réunit les groupes sûrs, et laisse ceux qui ne sont pas identiques', async () => {
+    await page.getByRole('button', { name: 'Mettre les 3 copies en trop à la corbeille' }).click();
+    await page.getByText('2 copies placées dans la corbeille').waitFor();
+    await page.getByText('1 groupe laissé en place').waitFor();
+    await page.waitForFunction((id) => JSON.parse(window.fauxMac.bibliotheque.favorites).includes(id), `Photos/${KEPT}`);
+    assert.deepEqual(await trash(), [`Photos/Sauvegarde/IMG_0003.JPG`, `Photos/${COPY}`]);
+    const kept = await file(KEPT);
+    assert.equal(kept.modifie, Date.UTC(2019, 3, 20, 12));
+    assert.deepEqual(kept.etiquettes, { 'com.apple.metadata:_kMDItemUserTags': 'rouge' });
+    assert.equal((await disk()).length, Object.keys(files).length, 'aucun fichier n’a quitté le disque');
+    // Le faux doublon n'est plus proposé.
+    await page.getByText('Aucune copie à mettre à la corbeille d’office et 2 groupes à vérifier').waitFor();
+    await page.getByRole('region', { name: 'Doublons de IMG_0011.JPG' }).getByText('ces fichiers ne sont pas tous identiques').waitFor();
+    await capture('21-doublons-reunis');
+  });
+
+  await t.test('l’annulation rend tout, dates et étiquettes comprises', async () => {
+    await page.getByRole('button', { name: 'Annuler' }).first().click();
+    await page.waitForFunction((path) => window.fauxMac.fiche(path).modifie === Date.UTC(2022, 0, 5, 12), KEPT);
+    await page.waitForFunction(() => window.fauxMac.bibliotheque.trash === '[]');
+    assert.deepEqual(await favorites(), [`Photos/${COPY}`]);
+    assert.deepEqual((await file(KEPT)).etiquettes, {});
+    await page.getByText('2 copies en trop, 11,4 Mo et 2 groupes à vérifier').waitFor();
+  });
+
+  await t.test('réunit aussi un groupe à vérifier, à la demande', async () => {
+    const group = page.getByRole('region', { name: 'Doublons de IMG_0010.JPG' });
+    await group.getByRole('listitem').filter({ hasText: 'Photos/Un' }).getByRole('button', { name: 'Garder celle-ci' }).click();
+    await group.getByRole('button', { name: 'Mettre l’autre copie à la corbeille' }).click();
+    await page.waitForFunction(() => window.fauxMac.bibliotheque.trash === JSON.stringify(['Photos/Deux/IMG_0010.JPG']));
+    assert.deepEqual((await file('Un/IMG_0010.JPG')).etiquettes, { 'com.apple.metadata:_kMDItemUserTags': 'bleu' });
+  });
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('grand dossier qui en contient un déjà ouvert', async () => {
+  const OLD = 40;
+  const NEW = 3200;
+  const files = {
+    ...Object.fromEntries(Array.from({ length: OLD }, (_, index) => [`Zoé/IMG_${index}.JPG`, { date: '2020:07:14 10:00:00' }])),
+    ...Object.fromEntries(Array.from({ length: NEW }, (_, index) => [`NAS/IMG_${index}.JPG`, { date: '2026:07:14 10:00:00' }])),
+  };
+  await openMac({ files, delay: 80, premier: '/Users/essai/Photos/Zoé', choisi: '/Users/essai/Photos' });
+  await page.locator('[data-id^="Zoé/"]').first().waitFor();
+  await page.getByRole('button', { name: 'Ajouter un dossier' }).first().click();
+  await page.getByText('Première lecture de « Photos »').waitFor();
+  await page.getByText('3 200 fichiers à lire une première fois').waitFor();
+  // Les nouvelles photos s'affichent pendant la lecture, celles déjà ouvertes ne sont pas en double.
+  await page.locator('[data-id^="Photos/NAS/"]').first().waitFor();
+  assert.ok((await page.evaluate(() => window.fauxMac.lus)) < OLD + NEW, 'affichées avant la fin de la lecture');
+  await capture('22-lecture-progressive');
+  await page.waitForFunction(() => JSON.parse(window.fauxMac.bibliotheque.folders).map(({ label }) => label).join() === 'Photos');
+  assert.equal(await page.evaluate(() => window.fauxMac.lus), OLD + NEW, 'les photos déjà connues ne sont pas relues');
+  assert.equal(await page.locator('[data-id^="Zoé/"]').count(), 0);
   assert.deepEqual(pageErrors, []);
 });
 
