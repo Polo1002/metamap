@@ -1,8 +1,9 @@
-import { ArrowDownUp, CheckSquare, FolderPlus, Menu as MenuIcon, Search, X } from 'lucide-react';
+import { ArrowDownUp, ChartSpline, CheckSquare, FolderPlus, Menu as MenuIcon, Search, X } from 'lucide-react';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import type { CopyStatus } from '../hooks/useCopy';
 import type { ImportStatus, SortOption } from '../types';
 import { formatNumber } from '../lib/format';
+import { readingTitle } from '../lib/importQueue';
 import { formatRemaining } from '../lib/readingPace';
 import { SORT_LABELS } from '../lib/settings';
 import { cn, isTyping } from '../lib/utils';
@@ -43,10 +44,12 @@ interface TaskProgressProps {
   part: number | null;
   cancelLabel: string;
   onCancel: () => void;
+  /** Ouvre le panneau Activité. */
+  onDetails: () => void;
 }
 
 /** Travail long en cours : lecture d'un dossier, copie. */
-function TaskProgress({ title, detail, part, cancelLabel, onCancel }: TaskProgressProps) {
+function TaskProgress({ title, detail, part, cancelLabel, onCancel, onDetails }: TaskProgressProps) {
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-lg border border-line bg-surface py-1 pr-1 pl-3" role="status">
       <div className="min-w-0">
@@ -56,14 +59,19 @@ function TaskProgress({ title, detail, part, cancelLabel, onCancel }: TaskProgre
       <div className={cn('hidden h-1.5 w-28 overflow-hidden rounded-full bg-surface-3 lg:block', part === null && 'animate-pulse')} aria-hidden>
         <div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${(part ?? 0) * 100}%` }} />
       </div>
-      <IconButton label={cancelLabel} onClick={onCancel} className="size-8">
-        <X />
-      </IconButton>
+      <div className="flex">
+        <IconButton label="Détails, courbes et file d’attente" onClick={onDetails} className="size-8">
+          <ChartSpline />
+        </IconButton>
+        <IconButton label={cancelLabel} onClick={onCancel} className="size-8">
+          <X />
+        </IconButton>
+      </div>
     </div>
   );
 }
 
-function ImportProgress({ status, onCancel }: { status: ImportStatus; onCancel: () => void }) {
+function ImportProgress({ status, onCancel, onDetails }: { status: ImportStatus; onCancel: () => void; onDetails: () => void }) {
   const known = status.total > 0;
   const detail = [
     known ? `${formatNumber(status.current, 0)} sur ${formatNumber(status.total, 0)}` : 'Recherche des photos et vidéos…',
@@ -72,11 +80,12 @@ function ImportProgress({ status, onCancel }: { status: ImportStatus; onCancel: 
   ];
   return (
     <TaskProgress
-      title={`Lecture de « ${status.folder} »`}
+      title={readingTitle(status)}
       detail={detail.filter(Boolean).join(', ')}
       part={known ? status.current / status.total : null}
       cancelLabel="Arrêter la lecture"
       onCancel={onCancel}
+      onDetails={onDetails}
     />
   );
 }
@@ -97,6 +106,7 @@ interface TopBarProps {
   onCancelImport: () => void;
   copyStatus: CopyStatus | null;
   onCancelCopy: () => void;
+  onDetails: () => void;
 }
 
 /** Identifiant du champ de recherche : la palette de commandes y place le curseur. */
@@ -164,9 +174,10 @@ export default function TopBar(props: TopBarProps) {
             part={props.copyStatus.part}
             cancelLabel="Arrêter la copie"
             onCancel={props.onCancelCopy}
+            onDetails={props.onDetails}
           />
         )}
-        {props.importStatus && <ImportProgress status={props.importStatus} onCancel={props.onCancelImport} />}
+        {props.importStatus && <ImportProgress status={props.importStatus} onCancel={props.onCancelImport} onDetails={props.onDetails} />}
 
         {props.showSort && (
           <label className="relative hidden items-center md:flex" title="Trier">

@@ -230,11 +230,20 @@ describe('réglages', () => {
     ]);
     expect(nav[0]).toEqual({ id: 'trash', section: 'bottom', visible: false });
     expect(nav[1]).toEqual({ id: 'all', section: 'main', visible: true });
-    // Les vues apparues depuis (Doublons…) sont ajoutées, visibles.
+    // Les vues apparues depuis (Ménage…) sont ajoutées, visibles.
     expect(nav).toHaveLength(DEFAULT_NAV.length);
-    expect(nav.find((item) => item.id === 'duplicates')).toEqual({ id: 'duplicates', section: 'bottom', visible: true });
+    expect(nav.find((item) => item.id === 'cleanup')).toEqual({ id: 'cleanup', section: 'bottom', visible: true });
     // … juste après l'onglet qui les précède d'habitude.
     expect(nav[2].id).toBe('places');
+  });
+
+  it('remplace l’onglet Doublons par Ménage, à la même place', () => {
+    const nav = normalizeNav([
+      { id: 'all', section: 'main', visible: true },
+      { id: 'duplicates', section: 'main', visible: false },
+    ]);
+    expect(nav.find((item) => item.id === 'cleanup')).toEqual({ id: 'cleanup', section: 'main', visible: false });
+    expect(nav).toHaveLength(DEFAULT_NAV.length);
   });
 });
 

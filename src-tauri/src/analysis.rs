@@ -5,24 +5,52 @@
 //! fois pour les deux. Les photos sont seulement lues ; les résultats sont dans analysis_store.rs.
 
 use crate::analysis_search::Query;
-use crate::analysis_store::{Details, FileState, Mark, Store, mark_of};
+use crate::analysis_store::{Details, FileState, Mark, Store, ToSort, mark_of};
 use crate::files::modified_ms;
 use crate::vision::{self, Findings};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Manager, Runtime, State};
 
 /// Échecs de suite au-delà desquels on considère que Vision ne marche pas sur ce Mac.
 const MAX_FAILURES: u32 = 20;
 
+/// Rythme choisi dans les Réglages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pace {
+    /// Une photo à la fois, tout en bas de la liste des priorités.
+    Discreet,
+    #[default]
+    Normal,
+    /// Deux fois plus de photos à la fois : pour laisser le Mac travailler seul.
+    Fast,
+}
+
+/// Réglages de l'analyse, envoyés avec chaque liste (prepare_thumbnails).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    pub enabled: bool,
+    /// Lire le texte des photos.
+    pub text: bool,
+    /// Continuer sur batterie (jamais en mode économie d'énergie).
+    pub on_battery: bool,
+    pub pace: Pace,
+}
+
 #[derive(Default)]
 pub struct Analysis {
     store: Mutex<Option<Store>>,
     enabled: AtomicBool,
+    /// Texte à ne pas lire (réglage).
+    without_text: AtomicBool,
+    /// Change quand on efface des dossiers : une photo commencée avant n'est pas enregistrée après.
+    epoch: AtomicU64,
     /// Vision a échoué tant de fois de suite.
     failures: AtomicU32,
     /// Les résultats n'ont pas pu être écrits (disque plein, par exemple).
@@ -44,6 +72,7 @@ pub struct Task {
     path: String,
     state: FileState,
     mark: Mark,
+    epoch: u64,
 }
 
 pub enum Claim {
@@ -73,6 +102,18 @@ impl Analysis {
         self.enabled.store(enabled, Ordering::SeqCst);
     }
 
+    /// Lire le texte, ou non : les photos vues autrement seront à compléter.
+    pub fn want_text(&self, wanted: bool) {
+        self.without_text.store(!wanted, Ordering::SeqCst);
+        if let Some(store) = self.lock().as_mut() {
+            store.want_text(wanted);
+        }
+    }
+
+    pub fn reads_text(&self) -> bool {
+        !self.without_text.load(Ordering::SeqCst)
+    }
+
     /// Pourquoi l'analyse n'avance pas, en dehors de la batterie.
     pub fn stopped(&self) -> Option<&'static str> {
         if !self.enabled.load(Ordering::SeqCst) {
@@ -93,9 +134,10 @@ impl Analysis {
             if let Some(dir) = file.parent() {
                 fs::create_dir_all(dir).map_err(|error| error.to_string())?;
             }
-            *slot = Some(
-                Store::open(file, vision::engine_version()).map_err(|error| error.to_string())?,
-            );
+            let mut store =
+                Store::open(file, vision::engine_version()).map_err(|error| error.to_string())?;
+            store.want_text(self.reads_text());
+            *slot = Some(store);
         }
         Ok(())
     }
@@ -170,14 +212,25 @@ impl Analysis {
         if same_size && store.adopt(listed, state, &mark).unwrap_or(false) {
             return Claim::Settled(Outcome::Done);
         }
-        match store.begin(listed) {
-            Ok(true) => Claim::Todo(Task {
-                path: listed.to_owned(),
-                state,
-                mark,
-            }),
-            Ok(false) => Claim::Settled(self.written(store.save(listed, state, &mark, None))),
-            Err(error) => Claim::Settled(self.written(Err(error))),
+        Claim::Todo(Task {
+            path: listed.to_owned(),
+            state,
+            mark,
+            epoch: self.epoch.load(Ordering::SeqCst),
+        })
+    }
+
+    /// À appeler juste avant d'analyser, et pas plus tôt : si MetaMap tombe, seules les photos en
+    /// cours d'analyse sont soupçonnées. `Some` : finalement rien à faire.
+    pub fn start(&self, task: &Task) -> Option<Outcome> {
+        let mut slot = self.lock();
+        let Some(store) = slot.as_mut() else {
+            return Some(Outcome::Later);
+        };
+        match store.begin(&task.path) {
+            Ok(true) => None,
+            Ok(false) => Some(self.written(store.save(&task.path, task.state, &task.mark, None))),
+            Err(error) => Some(self.written(Err(error))),
         }
     }
 
@@ -187,7 +240,7 @@ impl Analysis {
         let Some(store) = slot.as_mut() else {
             return Outcome::Later;
         };
-        if !self.enabled.load(Ordering::SeqCst) {
+        if !self.enabled.load(Ordering::SeqCst) || task.epoch != self.epoch.load(Ordering::SeqCst) {
             let _ = store.cancel(&task.path);
             return Outcome::Later;
         }
@@ -320,6 +373,40 @@ pub async fn photo_analysis(
         .flatten())
 }
 
+/// Fichiers à trier dans l'onglet Ménage : illisibles, peut-être flous, documents.
+#[tauri::command]
+pub async fn files_to_sort(app: AppHandle) -> Result<ToSort, String> {
+    with_store(app, |store| store.to_sort()).await
+}
+
+/// Redonne leur chance aux fichiers illisibles ; rend leur nombre. L'interface renvoie ensuite la liste.
+#[tauri::command]
+pub async fn retry_unreadable(app: AppHandle) -> Result<usize, String> {
+    with_store(app, Store::retry_unreadable).await
+}
+
+/// Efface les résultats des dossiers que l'utilisateur ne veut plus voir analysés.
+#[tauri::command]
+pub async fn forget_analysed(app: AppHandle, folders: Vec<PathBuf>) -> Result<usize, String> {
+    app.state::<Analysis>().epoch.fetch_add(1, Ordering::SeqCst);
+    with_store(app, move |store| store.forget_under(&folders)).await
+}
+
+/// Travail sur la base, hors des fils qui servent l'interface ; valeur vide s'il n'y a pas de base.
+async fn with_store<T: Default + Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&mut Store) -> rusqlite::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let file = store_file(&app).ok_or("dossier de l’application introuvable")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Analysis>()
+            .read(&file, work)
+            .map(Option::unwrap_or_default)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Efface toute l'analyse et l'arrête : elle ne reprendra que si on la relance.
 #[tauri::command]
 pub async fn clear_analysis(app: AppHandle, analysis: State<'_, Analysis>) -> Result<(), String> {
@@ -433,6 +520,13 @@ mod tests {
         );
         assert_eq!(analysis.stopped(), Some("arrêtée"));
         analysis.enable(true);
+        // Dossier effacé pendant l'analyse d'une de ses photos : le résultat ne revient pas après.
+        let second = task(&analysis, &photo);
+        analysis.epoch.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            analysis.finish(&second, &photo, Some(Ok(Findings::default()))),
+            Outcome::Later
+        );
         // Des échecs de Vision ne condamnent pas la photo.
         for _ in 0..MAX_FAILURES {
             let again = task(&analysis, &photo);

@@ -13,8 +13,32 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::State;
+
+/// Augmente à chaque « Arrêter » : tout ce qui a été demandé avant s'interrompt, même au milieu d'une
+/// vidéo de plusieurs gigaoctets.
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Turn(u64);
+
+impl Turn {
+    pub(crate) fn now() -> Self {
+        Self(TURN.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn is_current(self) -> bool {
+        TURN.load(Ordering::SeqCst) == self.0
+    }
+}
+
+/// Arrête la recherche ou la réunion des doublons en cours.
+#[tauri::command]
+pub fn stop_duplicates() {
+    TURN.fetch_add(1, Ordering::SeqCst);
+}
 
 /// Date exacte : un aller-retour par les millisecondes de JavaScript l'arrondirait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +168,8 @@ pub enum UniteProblem {
     Different,
     /// Date ou étiquette refusée : fichier verrouillé, disque en lecture seule.
     Refused,
+    /// « Arrêter » demandé avant d'y toucher.
+    Stopped,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,10 +192,10 @@ fn refused(error: impl ToString) -> Failure {
 
 /// Les fichiers ont-ils le même contenu, du premier au dernier octet ? Lus l'un après l'autre : sur un
 /// disque dur, passer sans cesse de l'un à l'autre serait bien plus lent.
-fn same_contents(paths: &[&Path]) -> io::Result<bool> {
-    let expected = files::hash_file(paths[0])?;
+fn same_contents(paths: &[&Path], wanted: &dyn Fn() -> bool) -> io::Result<bool> {
+    let expected = files::hash_file_while(paths[0], wanted)?;
     for path in &paths[1..] {
-        if files::hash_file(path)? != expected {
+        if files::hash_file_while(path, wanted)? != expected {
             return Ok(false);
         }
     }
@@ -220,10 +246,20 @@ fn carry(
     })
 }
 
+fn stopped() -> Failure {
+    (UniteProblem::Stopped, "arrêté".into())
+}
+
+/// `wanted` devient faux quand on demande l'arrêt. Une fois les fichiers comparés, le report va
+/// toujours à son terme : jamais une copie gardée à moitié à jour.
 fn unite(
     request: &UniteRequest,
     check: impl Fn(&str) -> Result<PathBuf, String>,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<f64, Failure> {
+    if !wanted() {
+        return Err(stopped());
+    }
     let mut paths = Vec::new();
     for file in std::iter::once(&request.keep).chain(&request.others) {
         let path = check(&file.path).map_err(missing)?;
@@ -244,14 +280,17 @@ fn unite(
         ));
     }
     let views: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    if request.keep.size > files::READ_WHOLE
-        && views.len() > 1
-        && !same_contents(&views).map_err(missing)?
-    {
-        return Err((
-            UniteProblem::Different,
-            "les fichiers diffèrent une fois lus en entier".into(),
-        ));
+    if request.keep.size > files::READ_WHOLE && views.len() > 1 {
+        let same = same_contents(&views, wanted).map_err(|error| match error.kind() {
+            io::ErrorKind::Interrupted if !wanted() => stopped(),
+            _ => missing(error),
+        })?;
+        if !same {
+            return Err((
+                UniteProblem::Different,
+                "les fichiers diffèrent une fois lus en entier".into(),
+            ));
+        }
     }
 
     let keep = views[0];
@@ -283,21 +322,25 @@ pub async fn unite_copies(
     groups: Vec<UniteRequest>,
 ) -> Result<Vec<UniteOutcome>, String> {
     let roots = roots.snapshot();
+    let turn = Turn::now();
     tauri::async_runtime::spawn_blocking(move || {
+        let wanted = || turn.is_current();
         groups
             .iter()
-            .map(|request| match unite(request, |path| roots.check(path)) {
-                Ok(modified) => UniteOutcome {
-                    problem: None,
-                    message: None,
-                    modified,
+            .map(
+                |request| match unite(request, |path| roots.check(path), &wanted) {
+                    Ok(modified) => UniteOutcome {
+                        problem: None,
+                        message: None,
+                        modified,
+                    },
+                    Err((problem, message)) => UniteOutcome {
+                        problem: Some(problem),
+                        message: Some(message),
+                        modified: request.keep.modified,
+                    },
                 },
-                Err((problem, message)) => UniteOutcome {
-                    problem: Some(problem),
-                    message: Some(message),
-                    modified: request.keep.modified,
-                },
-            })
+            )
             .collect()
     })
     .await
@@ -351,9 +394,41 @@ mod tests {
     }
 
     fn run(request: &UniteRequest) -> Result<f64, Failure> {
-        unite(request, |path| {
-            fs::canonicalize(path).map_err(|error| error.to_string())
-        })
+        run_while(request, &|| true)
+    }
+
+    fn run_while(request: &UniteRequest, wanted: &dyn Fn() -> bool) -> Result<f64, Failure> {
+        unite(
+            request,
+            |path| fs::canonicalize(path).map_err(|error| error.to_string()),
+            wanted,
+        )
+    }
+
+    /// Vidéo de plusieurs mégaoctets : l'arrêt n'attend pas la fin de la lecture, et rien ne change.
+    #[test]
+    fn stopping_leaves_the_kept_copy_untouched() {
+        let dir = temp_dir("arret");
+        let (old, recent) = (date(1_400_000_000, 0), date(1_600_000_000, 0));
+        let big = vec![3u8; files::READ_WHOLE as usize + 4096];
+        let keep = write(&dir.join("a.mov"), &big, recent, recent);
+        let other = write(&dir.join("b.mov"), &big, old, old);
+        let mut request = request(keep, vec![other]);
+        request.modified = Some(old);
+        let asked = std::cell::Cell::new(0);
+        let stopped = run_while(&request, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() < 4
+        });
+        assert_eq!(stopped.unwrap_err().0, UniteProblem::Stopped);
+        assert_eq!(asked.get(), 5, "arrêt au mégaoctet près");
+        assert_eq!(known(&dir.join("a.mov")).modified, request.keep.modified);
+        assert!(run_while(&request, &|| true).unwrap() < request.keep.modified);
+
+        let before = Turn::now();
+        stop_duplicates();
+        assert!(!before.is_current() && Turn::now().is_current());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

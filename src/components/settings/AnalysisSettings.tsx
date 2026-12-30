@@ -1,20 +1,50 @@
 import { useEffect, useState } from 'react';
-import { usePreparationStatus } from '../../hooks/useThumbnailPreparation';
+import { refreshAnalysis, usePreparationStatus } from '../../hooks/useThumbnailPreparation';
 import { describeAnalysis } from '../../lib/analysisStatus';
 import { formatBytes, formatCount } from '../../lib/format';
 import { analyseNow, analysisInfo, clearAnalysis, pauseAnalysis, type AnalysisInfo } from '../../platform/desktop';
+import type { AnalysisOptions, AnalysisPace, MediaItem } from '../../types';
+import { AnalysisFoldersDialog } from '../cleanup/FolderDialogs';
 import { Button } from '../ui/Button';
 import { useDialogs } from '../ui/Dialog';
+import { Segmented } from '../ui/Segmented';
+import { Switch } from '../ui/Switch';
 import { useToast } from '../ui/Toaster';
 import { SettingRow } from './parts';
 
-/** Application Mac : avancement de l'analyse des photos, pause, et effacement des résultats. */
-export function AnalysisSettings({ enabled, onChange }: { enabled: boolean; onChange: (enabled: boolean) => void }) {
+const PACES: ReadonlyArray<{ value: AnalysisPace; label: string }> = [
+  { value: 'discreet', label: 'Discrète' },
+  { value: 'normal', label: 'Normale' },
+  { value: 'fast', label: 'Rapide' },
+];
+const PACE_HINTS: Record<AnalysisPace, string> = {
+  discreet: 'Un fichier à la fois : le Mac reste libre pour le reste.',
+  normal: 'Quelques fichiers à la fois, sans gêner ce que vous faites.',
+  fast: 'Deux fois plus de fichiers à la fois : à choisir quand vous n’utilisez pas le Mac.',
+};
+
+export interface AnalysisSettingsProps {
+  enabled: boolean;
+  onChange: (enabled: boolean) => void;
+  options: AnalysisOptions;
+  onOptionsChange: (options: AnalysisOptions) => void;
+  libraryItems: MediaItem[];
+  /** Dossiers que l'analyse ne regarde pas. */
+  unanalysed: readonly string[];
+  onAnalysedChange: (dir: string, analysed: boolean) => void;
+  /** Ouvre le panneau Activité. */
+  onDetails: () => void;
+}
+
+/** Application Mac : réglages de l'analyse des photos, avancement, pause, et effacement des résultats. */
+export function AnalysisSettings({ enabled, onChange, options, onOptionsChange, libraryItems, unanalysed, onAnalysedChange, onDetails }: AnalysisSettingsProps) {
   const status = usePreparationStatus();
   const notify = useToast();
   const { confirm } = useDialogs();
   const [info, setInfo] = useState<AnalysisInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const [choosingFolders, setChoosingFolders] = useState(false);
+  const set = (patch: Partial<AnalysisOptions>) => onOptionsChange({ ...options, ...patch });
   const { hint, percent, canForce } = describeAnalysis(status?.analysis ?? null, enabled, status?.remaining);
   const analysed = status?.analysis.done ?? 0;
 
@@ -49,6 +79,7 @@ export function AnalysisSettings({ enabled, onChange }: { enabled: boolean; onCh
     try {
       onChange(false);
       await clearAnalysis();
+      refreshAnalysis();
       setInfo({ count: 0, unreadable: 0, bytes: 0 });
     } catch {
       notify({ tone: 'error', title: 'L’analyse n’a pas pu être effacée' });
@@ -57,7 +88,7 @@ export function AnalysisSettings({ enabled, onChange }: { enabled: boolean; onCh
     }
   };
 
-  const unreadable = info && info.unreadable > 0 ? ` ${formatCount(info.unreadable, 'fichier n’a pas pu être lu', 'fichiers n’ont pas pu être lus')} par macOS.` : '';
+  const unreadable = info && info.unreadable > 0 ? ` ${formatCount(info.unreadable, 'fichier n’a pas pu être lu', 'fichiers n’ont pas pu être lus')} par macOS : voir l’onglet Ménage.` : '';
   return (
     <>
       <SettingRow
@@ -74,6 +105,11 @@ export function AnalysisSettings({ enabled, onChange }: { enabled: boolean; onCh
         }
         control={
           <div className="flex flex-wrap gap-2">
+            {percent !== null && enabled && (
+              <Button size="sm" variant="ghost" onClick={onDetails}>
+                Détails
+              </Button>
+            )}
             {canForce && (
               <Button size="sm" onClick={() => void analyseNow().catch(() => undefined)}>
                 Analyser maintenant
@@ -91,6 +127,32 @@ export function AnalysisSettings({ enabled, onChange }: { enabled: boolean; onCh
           </div>
         }
       />
+      <SettingRow label="Vitesse" hint={PACE_HINTS[options.pace]} control={<Segmented label="Vitesse de l’analyse" value={options.pace} options={PACES} onChange={(pace) => set({ pace })} />} />
+      <SettingRow
+        label="Continuer sur batterie"
+        hint="Sinon, elle attend que le Mac soit branché. Elle s’arrête toujours en mode économie d’énergie."
+        control={<Switch checked={options.onBattery} label="Continuer l’analyse sur batterie" onChange={(onBattery) => set({ onBattery })} />}
+      />
+      <SettingRow
+        label="Lire le texte des photos"
+        hint="Panneaux, tickets, documents. C’est l’étape la plus longue : sans elle, l’analyse va environ deux fois plus vite, et le texte pourra être lu plus tard."
+        control={<Switch checked={options.text} label="Lire le texte des photos" onChange={(text) => set({ text })} />}
+      />
+      <SettingRow
+        label="Analyser les vidéos"
+        hint="Chaque vidéo est jugée sur une seule image."
+        control={<Switch checked={options.videos} label="Analyser les vidéos" onChange={(videos) => set({ videos })} />}
+      />
+      <SettingRow
+        label="Dossiers à analyser"
+        hint={unanalysed.length === 0 ? 'Tous les dossiers ouverts dans MetaMap.' : `Tous, sauf ${unanalysed.length === 1 ? `« ${unanalysed[0]} »` : formatCount(unanalysed.length, 'dossier')}.`}
+        control={
+          <Button size="sm" disabled={libraryItems.length === 0} onClick={() => setChoosingFolders(true)}>
+            Choisir…
+          </Button>
+        }
+      />
+      {choosingFolders && <AnalysisFoldersDialog items={libraryItems} unanalysed={unanalysed} onChange={onAnalysedChange} onClose={() => setChoosingFolders(false)} />}
       <SettingRow
         label="Résultats enregistrés"
         hint={info === null ? 'Calcul…' : info.count === 0 ? 'Aucun pour l’instant.' : `${formatCount(info.count, 'photo ou vidéo', 'photos et vidéos')}, ${formatBytes(info.bytes)} sur ce Mac.${unreadable}`}

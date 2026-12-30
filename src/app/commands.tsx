@@ -1,4 +1,4 @@
-import { ArrowDownUp, CircleCheck, FileSpreadsheet, FilterX, FolderOpen, FolderPlus, Keyboard, Minus, Monitor, Moon, Plus, RefreshCw, Search, Settings as SettingsIcon, Sun, Undo2 } from 'lucide-react';
+import { ArrowDownUp, ChartSpline, CircleCheck, CopyCheck, FileSpreadsheet, FilterX, FolderOpen, FolderPlus, Keyboard, Minus, Monitor, Moon, Plus, RefreshCw, Search, Settings as SettingsIcon, Sun, Undo2 } from 'lucide-react';
 import type { Album, CoreViewId, SortOption, ThemeMode, ViewId } from '../types';
 import type { Command } from '../components/CommandPalette';
 import { NAV_ICONS } from '../components/Sidebar';
@@ -7,7 +7,7 @@ import { formatCount } from '../lib/format';
 import { NAV_LABELS, SORT_LABELS } from '../lib/settings';
 
 /** Vues proposées dans « Aller à », dans l'ordre de la barre latérale par défaut. */
-const PALETTE_VIEWS: CoreViewId[] = ['all', 'explore', 'places', 'folders', 'favorites', 'recent', 'photos', 'videos', 'screenshots', 'duplicates', 'trash'];
+const PALETTE_VIEWS: CoreViewId[] = ['all', 'explore', 'places', 'folders', 'favorites', 'recent', 'photos', 'videos', 'screenshots', 'cleanup', 'trash'];
 
 export interface CommandContext {
   albums: Album[];
@@ -36,6 +36,7 @@ export interface CommandContext {
   resizeTiles: (delta: number) => void;
   setTheme: (theme: ThemeMode) => void;
   showShortcuts: () => void;
+  showActivity: () => void;
 }
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
@@ -48,6 +49,7 @@ export function buildPaletteCommands(context: CommandContext): Command[] {
     const Icon = NAV_ICONS[id];
     commands.push({ id: `go:${id}`, section: 'Aller à', label: NAV_LABELS[id], icon: <Icon />, run: () => context.go(id) });
   }
+  commands.push({ id: 'go:duplicates', section: 'Aller à', label: 'Doublons', keywords: 'ménage copies', icon: <CopyCheck />, run: () => context.go('cleanup:duplicates') });
   for (const album of context.albums) {
     commands.push({ id: `go:album:${album.id}`, section: 'Aller à', label: `Album « ${album.name} »`, keywords: 'album', icon: <FolderOpen />, run: () => context.go(`album:${album.id}`) });
   }
@@ -74,6 +76,7 @@ export function buildPaletteCommands(context: CommandContext): Command[] {
       run: context.exportView,
     });
   }
+  commands.push({ id: 'activity', section: 'Actions', label: 'Afficher l’activité', keywords: 'avancement progression analyse file attente vitesse courbe', icon: <ChartSpline />, run: context.showActivity });
   commands.push({ id: 'new-album', section: 'Actions', label: 'Nouvel album…', icon: <Plus />, run: context.createAlbum });
   if (context.filtersActive) commands.push({ id: 'clear-filters', section: 'Actions', label: 'Effacer les filtres', icon: <FilterX />, run: context.clearFilters });
 

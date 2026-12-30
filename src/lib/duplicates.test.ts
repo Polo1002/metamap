@@ -82,6 +82,16 @@ describe('pickKeeper', () => {
     expect(keep(['Photos/20190420_Bruges/IMG_1.jpg', 'Photos/DCIM/IMG_1.jpg'], (id) => id.includes('DCIM'))).toBe('Photos/DCIM/IMG_1.jpg');
   });
 
+  it('garde avant tout la copie d’un dossier prioritaire, dans l’ordre choisi', () => {
+    const items = ['Photos/20190420_Bruges/IMG_1.jpg', 'Téléchargements/IMG_1.jpg', 'Classe/IMG_1.jpg'].map((id) => item(id, 5));
+    const kept = (preferred: string[]) => pickKeeper({ key: 'k', items }, (id) => id.startsWith('Photos'), preferred).id;
+    expect(kept([])).toBe('Photos/20190420_Bruges/IMG_1.jpg');
+    expect(kept(['Classe'])).toBe('Classe/IMG_1.jpg');
+    expect(kept(['Téléchargements', 'Classe'])).toBe('Téléchargements/IMG_1.jpg');
+    // Deux copies dans le même dossier prioritaire : les autres critères décident.
+    expect(pickKeeper({ key: 'k', items: [item('Classe/IMG_1 (1).jpg', 5), item('Classe/IMG_1.jpg', 5)] }, undefined, ['Classe']).id).toBe('Classe/IMG_1.jpg');
+  });
+
   it('garde la photo et la vidéo d’une Live Photo dans le même dossier', () => {
     const dirs = ['Photos/DCIM', 'Photos/Bruges', 'Photos/Bruges/Copie'];
     const photo = keep(dirs.map((dir) => `${dir}/IMG_1.HEIC`));

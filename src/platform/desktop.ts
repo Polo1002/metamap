@@ -4,6 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
+import type { AnalysisPace } from '../types';
 import { MEDIA_EXTENSIONS } from '../lib/files';
 import { mimeTypeOf, type MediaFile } from '../lib/mediaFile';
 import type { CopyDetails, FileDate } from '../lib/duplicateMerge';
@@ -217,14 +218,61 @@ export interface AnalysisStatus {
   paused: string | null;
   /** Il reste des photos à voir ; faux une fois la liste finie, même si certaines étaient inaccessibles. */
   running: boolean;
+  /** Fichiers écartés par les Réglages : vidéos, dossiers à ne pas analyser. */
+  skipped: number;
+  /** Nom du dernier fichier commencé. */
+  current: string | null;
+  /** Fichiers traités en même temps, et fichiers des disques lents déjà lus d'avance. */
+  workers: number;
+  ahead: number;
 }
 
-/** Fichier à préparer : chemin, taille de vignette, puis poids et date de modification déjà connus. */
-export type PreparationItem = [path: string, size: number, bytes: number, modified: number];
+/** Fichier à préparer : chemin, taille de vignette, poids et date de modification déjà connus, et s'il est à analyser. */
+export type PreparationItem = [path: string, size: number, bytes: number, modified: number, analyse: boolean];
 
-/** Remplace la liste des fichiers à préparer, dans l'ordre voulu ; `analyse` : analyser aussi les photos. */
-export function prepareThumbnails(items: PreparationItem[], analyse: boolean): Promise<PreparationStatus> {
-  return invoke<PreparationStatus>('prepare_thumbnails', { items, analyse });
+export interface PreparationOptions {
+  /** Analyser les photos, et pas seulement préparer leurs vignettes. */
+  enabled: boolean;
+  text: boolean;
+  onBattery: boolean;
+  pace: AnalysisPace;
+}
+
+/** Remplace la liste des fichiers à préparer, dans l'ordre voulu. */
+export function prepareThumbnails(items: PreparationItem[], options: PreparationOptions): Promise<PreparationStatus> {
+  return invoke<PreparationStatus>('prepare_thumbnails', { items, options });
+}
+
+/** Fichier vu par l'analyse, et son état à ce moment-là. */
+export interface SortedFile {
+  path: string;
+  size: number;
+  modified: number;
+  /** Plus c'est bas, plus la photo est floue. */
+  sharpness: number;
+}
+
+export interface FilesToSort {
+  /** Peut-être floues, de la plus floue à la moins floue. */
+  blurry: SortedFile[];
+  unreadable: SortedFile[];
+  /** Tickets, notes, écrans : images « utilitaires » selon macOS. */
+  documents: SortedFile[];
+}
+
+/** Fichiers à trier dans l'onglet Ménage, d'après l'analyse. */
+export function filesToSort(): Promise<FilesToSort> {
+  return invoke<FilesToSort>('files_to_sort');
+}
+
+/** Redonne leur chance aux fichiers que macOS n'a pas su ouvrir ; ils seront revus avec la prochaine liste. */
+export function retryUnreadable(): Promise<number> {
+  return invoke<number>('retry_unreadable');
+}
+
+/** Efface les résultats de l'analyse pour ces dossiers du disque. */
+export function forgetAnalysed(folders: string[]): Promise<number> {
+  return invoke<number>('forget_analysed', { folders });
 }
 
 /** Analyse sans attendre que le Mac soit branché, jusqu'à la fin de la bibliothèque. */
@@ -411,9 +459,17 @@ export function onFoldersChanged(handler: (paths: string[]) => void): () => void
   };
 }
 
-/** Empreintes rapides, pour reconnaître un fichier déplacé ou un doublon (voir lib/fileIdentity.ts) ; null : illisible. */
-export function identifyFiles(paths: string[]): Promise<Array<string | null>> {
-  return invoke<Array<string | null>>('identify_files', { paths });
+/**
+ * Empreintes rapides, pour reconnaître un fichier déplacé ou un doublon (voir lib/fileIdentity.ts) ; null : illisible.
+ * `stoppable` : `stopDuplicates` l'interrompt entre deux fichiers, et la promesse est alors refusée.
+ */
+export function identifyFiles(paths: string[], stoppable = false): Promise<Array<string | null>> {
+  return invoke<Array<string | null>>('identify_files', { paths, stoppable });
+}
+
+/** Arrête tout de suite la recherche ou la réunion des doublons ; un groupe déjà vérifié est terminé. */
+export function stopDuplicates(): Promise<void> {
+  return invoke('stop_duplicates');
 }
 
 /** Dates, étiquettes et commentaires du Finder ; null pour un fichier illisible. */
@@ -438,7 +494,8 @@ export interface UniteRequest {
   unmark?: string[];
 }
 
-export type UniteProblem = 'missing' | 'changed' | 'different' | 'refused';
+/** stopped : pas commencé, à la demande de l'utilisateur. */
+export type UniteProblem = 'missing' | 'changed' | 'different' | 'refused' | 'stopped';
 
 export interface UniteOutcome {
   problem: UniteProblem | null;

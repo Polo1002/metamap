@@ -1,4 +1,4 @@
-import { Compass } from 'lucide-react';
+import { ChartSpline, Compass } from 'lucide-react';
 import { usePreparationStatus } from '../hooks/useThumbnailPreparation';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import { describeAnalysis } from '../lib/analysisStatus';
@@ -29,10 +29,12 @@ interface ExploreViewProps {
   analysis: boolean;
   onResume: () => void;
   onOpen: (collectionId: string) => void;
+  /** Ouvre le panneau Activité. */
+  onDetails: () => void;
 }
 
 /** Page Explorer : collections faites toutes seules d'après ce que montrent les photos. */
-export function ExploreView({ collections, analysis, onResume, onOpen }: ExploreViewProps) {
+export function ExploreView({ collections, analysis, onResume, onOpen, onDetails }: ExploreViewProps) {
   const status = usePreparationStatus();
   if (collections === null) return null;
 
@@ -68,6 +70,11 @@ export function ExploreView({ collections, analysis, onResume, onOpen }: Explore
         <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2">
           <p className="text-sm text-muted">{hint}</p>
           {action}
+          {percent !== null && analysis && (
+            <Button size="sm" variant="ghost" icon={<ChartSpline className="size-4" />} onClick={onDetails}>
+              Détails
+            </Button>
+          )}
         </div>
       )}
       {COLLECTION_GROUPS.map((group) => {

@@ -47,6 +47,8 @@ pub struct Findings {
     pub labels: Vec<Label>,
     /// `None` : la lecture du texte a échoué, elle est à refaire ; vide : pas de texte.
     pub text: Option<String>,
+    /// Texte pas demandé (réglage) : `text` est vide, sans que ce soit un échec.
+    pub text_skipped: bool,
     /// Contenu des codes QR et des codes-barres.
     pub codes: Vec<String>,
     pub faces: Vec<Face>,
@@ -197,7 +199,7 @@ pub fn engine_version() -> i64 {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn analyse(_image: &()) -> Result<Findings, String> {
+pub fn analyse(_image: &(), _read_text: bool) -> Result<Findings, String> {
     Err("Vision n’existe que sur Mac".into())
 }
 
@@ -242,7 +244,7 @@ mod mac {
     /// L'image, recopiée dans une zone de mémoire à nous (bleu, vert, rouge, un octet inutilisé), sur
     /// fond blanc et en couleurs ordinaires (sRGB). Donner l'image telle quelle à Vision lui ferait
     /// garder une copie de plusieurs Mo par photo, jamais rendue.
-    fn pixels_of(image: &CGImage) -> Option<(CFRetained<CVPixelBuffer>, f32)> {
+    pub(super) fn pixels_of(image: &CGImage) -> Option<(CFRetained<CVPixelBuffer>, f32)> {
         let (width, height) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
         let mut created = std::ptr::null_mut();
         // SAFETY : `created` reçoit une image retenue, reprise juste après ; pas d'attributs.
@@ -327,8 +329,9 @@ mod mac {
     }
 
     /// Analyse une image. Erreur : Vision n'a pas pu travailler (ce n'est pas la faute de l'image).
-    pub fn analyse(image: &CGImage) -> Result<Findings, String> {
-        autoreleasepool(|_| analyse_in_pool(image))
+    /// `read_text` : lire aussi le texte, l'étape la plus longue.
+    pub fn analyse(image: &CGImage, read_text: bool) -> Result<Findings, String> {
+        autoreleasepool(|_| analyse_in_pool(image, read_text))
     }
 
     /// Le mot « HELLO » en carreaux de `dot` pixels : de quoi faire travailler toute la lecture du texte.
@@ -393,7 +396,7 @@ mod mac {
 
     #[cfg(test)]
     pub fn read_test_word() -> Option<Findings> {
-        analyse(&*test_word(8.0)?).ok()
+        analyse(&*test_word(8.0)?, true).ok()
     }
 
     /// `detect` : laisse macOS reconnaître la langue ; sinon, français et anglais seulement.
@@ -433,7 +436,7 @@ mod mac {
             })
     }
 
-    fn analyse_in_pool(image: &CGImage) -> Result<Findings, String> {
+    fn analyse_in_pool(image: &CGImage, read_text: bool) -> Result<Findings, String> {
         let (pixels, sharpness) = pixels_of(image).ok_or("image impossible à préparer")?;
         // SAFETY : requêtes créées, réglées et lues ici, sur le même fil ; les options sont vides ;
         // la classe de la note de beauté n'est utilisée que si ce macOS la connaît.
@@ -459,7 +462,7 @@ mod mac {
             );
             let mut everything = requests.clone();
             everything.push(&text);
-            let text = if TEXT_READER_DOWN.load(Ordering::Relaxed) {
+            let text = if !read_text || TEXT_READER_DOWN.load(Ordering::Relaxed) {
                 perform(&handler, &requests)?;
                 None
             } else if perform(&handler, &everything).is_ok() {
@@ -500,6 +503,7 @@ mod mac {
             found.labels.truncate(MAX_LABELS);
 
             found.text = text;
+            found.text_skipped = !read_text;
 
             for code in codes.results().iter().flatten() {
                 if let Some(payload) = code.payloadStringValue() {
@@ -588,6 +592,38 @@ mod tests {
         }
     }
 
+    /// Seuils de flou (`BLUR_LIMITS`, src/lib/cleanup.ts) : netteté d'images floutées exprès, nommées
+    /// « flou03__chat.jpg ». Même lancement que `mesures`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "mesures sur un dossier d'images"]
+    fn nettete_mesuree() {
+        let Ok(folder) = std::env::var("METAMAP_ESSAIS") else {
+            return;
+        };
+        let mut groups = std::collections::BTreeMap::<String, Vec<(f32, String)>>::new();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((group, photo)) = name.split_once("__") else {
+                continue;
+            };
+            let image = crate::thumbnails::decode(&entry.path(), ANALYSIS_SIZE).unwrap();
+            let (_, sharpness) = mac::pixels_of(&image).unwrap();
+            groups
+                .entry(group.to_owned())
+                .or_default()
+                .push((sharpness, photo.to_owned()));
+        }
+        for (group, mut scores) in groups {
+            scores.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let list: Vec<_> = scores
+                .iter()
+                .map(|(score, photo)| format!("{score:.1} {photo}"))
+                .collect();
+            println!("{group} : {}", list.join(" | "));
+        }
+    }
+
     /// Essais de réglage, à lancer à la main : METAMAP_ESSAIS=<dossier> cargo test … -- --ignored
     #[cfg(target_os = "macos")]
     #[test]
@@ -610,7 +646,7 @@ mod tests {
             // Zones réservées aux images après chaque série : elles ne doivent pas s'accumuler.
             for (index, path) in files.iter().cycle().take(150).enumerate() {
                 objc2::rc::autoreleasepool(|_| {
-                    analyse(&open(path, ANALYSIS_SIZE).unwrap()).unwrap()
+                    analyse(&open(path, ANALYSIS_SIZE).unwrap(), true).unwrap()
                 });
                 if index % 50 == 49 {
                     let map = std::process::Command::new("vmmap")
@@ -636,10 +672,10 @@ mod tests {
                 let started = Instant::now();
                 let images: Vec<_> = photos.iter().filter_map(|path| open(path, size)).collect();
                 let opened = started.elapsed().as_secs_f64() * 1000.0 / photos.len() as f64;
-                let _ = analyse(&images[0]);
+                let _ = analyse(&images[0], true);
                 let started = Instant::now();
                 for image in &images {
-                    analyse(image).unwrap();
+                    analyse(image, true).unwrap();
                 }
                 println!(
                     "{size} px : ouvrir {opened:.0} ms, analyser {:.0} ms",
@@ -653,7 +689,7 @@ mod tests {
                         let photos = &photos;
                         scope.spawn(move || {
                             for path in photos.iter().skip(worker).step_by(workers) {
-                                analyse(&open(path, ANALYSIS_SIZE).unwrap()).unwrap();
+                                analyse(&open(path, ANALYSIS_SIZE).unwrap(), true).unwrap();
                             }
                         });
                     }
@@ -671,7 +707,7 @@ mod tests {
                 let found: Vec<String> = [1024, 1536, 2048, 4032]
                     .iter()
                     .map(|size| {
-                        let text = analyse(&open(path, *size).unwrap())
+                        let text = analyse(&open(path, *size).unwrap(), true)
                             .unwrap()
                             .text
                             .unwrap_or_default();
@@ -698,7 +734,7 @@ mod tests {
                 .map(|path| {
                     (
                         path.file_stem().unwrap().to_string_lossy().into_owned(),
-                        analyse(&open(path, 1024).unwrap()).unwrap(),
+                        analyse(&open(path, ANALYSIS_SIZE).unwrap(), true).unwrap(),
                     )
                 })
                 .collect();

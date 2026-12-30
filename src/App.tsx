@@ -1,9 +1,10 @@
 import { Loader2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import type { CoreViewId, MediaItem, ViewId } from './types';
+import type { CleanupViewId, CoreViewId, MediaItem, ViewId } from './types';
 import { buildPaletteCommands } from './app/commands';
 import { useAppShortcuts } from './hooks/useAppShortcuts';
+import { useDuplicateSearch } from './hooks/useDuplicateSearch';
 import { useFolderDrop } from './hooks/useFolderDrop';
 import { useItemActions } from './hooks/useItemActions';
 import { useLibrary } from './hooks/useLibrary';
@@ -11,14 +12,22 @@ import { useMarquee } from './hooks/useMarquee';
 import { useSelection } from './hooks/useSelection';
 import { useTileDrag } from './hooks/useTileDrag';
 import { useTheme } from './hooks/useTheme';
-import { useThumbnailPreparation } from './hooks/useThumbnailPreparation';
+import { refreshAnalysis, useThumbnailPreparation } from './hooks/useThumbnailPreparation';
 import { useViewData } from './hooks/useViewData';
+import { CLEANUP_LABELS, type CleanupId } from './lib/cleanup';
 import { fromFileList } from './lib/files';
 import { hasFilters, NO_FILTERS, type QuickFilters } from './lib/filters';
+import { orderedRoots, withAnalysis } from './lib/folderRules';
 import { formatBytes, formatCount } from './lib/format';
+import { moveTo } from './lib/importQueue';
+import { pathOfDir } from './lib/linkedFolders';
+import { isExcluded } from './lib/paths';
 import { clampTileSize, loadSettings, NAV_LABELS } from './lib/settings';
 import { onStorageError, takeStartupNotices, usePersistentState } from './lib/storage';
-import { isDesktopApp, pickFolders, revealInFinder } from './platform/desktop';
+import { forgetAnalysed, isDesktopApp, pauseAnalysis, pickFolders, revealInFinder } from './platform/desktop';
+import { ActivityPanel } from './components/activity/ActivityPanel';
+import { CleanupView } from './components/cleanup/CleanupView';
+import { UnreadableView } from './components/cleanup/UnreadableView';
 import { CommandPalette, type Command } from './components/CommandPalette';
 import { DragGhost } from './components/DragGhost';
 import { DropOverlay } from './components/EmptyStates';
@@ -71,13 +80,18 @@ export default function App() {
   /** Palette ouverte : ses commandes, préparées à l'ouverture. */
   const [palette, setPalette] = useState<Command[] | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** Panneau Activité : travaux en cours, courbes, file d'attente. */
+  const [activityOpen, setActivityOpen] = useState(false);
+  const showActivity = useCallback(() => setActivityOpen(true), []);
+  const closeActivity = useCallback(() => setActivityOpen(false), []);
   const [viewer, setViewer] = useState<{ ids: string[]; index: number; inTrash: boolean } | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const galleryAreaRef = useRef<HTMLDivElement>(null);
 
-  const data = useViewData(library, requestedView, filters, deferredQuery, settings.sort);
+  const data = useViewData(library, requestedView, filters, deferredQuery, settings.sort, settings.blur);
   const { view, currentAlbum, collection, active, trashed, sorted, itemsById, isGalleryView, isPlaces, hasLibrary, shownQuery } = data;
-  const { favorites, albums, hidden } = library;
+  const { favorites, albums, hidden, folderRules, setFolderRules, folders } = library;
+  const duplicateSearch = useDuplicateSearch(active, folderRules.ignored);
   const selector = useSelection(sorted);
   const { selection, setSelection, selectionRef, selectedIds, toggleSelect, clearSelection, leaveSelectionIfAll } = selector;
 
@@ -108,8 +122,53 @@ export default function App() {
 
   const dragging = useFolderDrop({ importFolders, importSources, notify });
   // Vignettes et analyse des photos faites à l'avance (application Mac, sur secteur) : la vue affichée d'abord.
-  useThumbnailPreparation(active, isGalleryView || isPlaces ? sorted : active, library.importStatus !== null, settings.analysis);
+  useThumbnailPreparation(active, isGalleryView || isPlaces ? sorted : active, library.importStatus !== null, {
+    enabled: settings.analysis,
+    options: settings.analysisOptions,
+    unanalysed: folderRules.unanalysed,
+    order: folderRules.analysisOrder,
+  });
   const actions = useItemActions({ library, itemsById, currentAlbum, trashed, notify, dialogs, clearSelection, leaveSelectionIfAll, setView });
+
+  // ---------------------------------------------------------------------------
+  // Dossiers de l'analyse
+  // ---------------------------------------------------------------------------
+
+  /** Dossier que l'analyse ne doit plus regarder : ce qu'elle en savait est effacé avant tout. */
+  const setAnalysed = useCallback(
+    async (dir: string, analysed: boolean) => {
+      const path = analysed ? null : pathOfDir(dir, folders);
+      if (path) {
+        try {
+          // Elle repart avec la liste suivante, envoyée quand la règle change.
+          await pauseAnalysis();
+          await forgetAnalysed([path]);
+        } catch {
+          notify({ tone: 'error', title: 'L’analyse de ce dossier n’a pas pu être effacée', description: 'Réessayez dans un instant.' });
+          return;
+        }
+        refreshAnalysis();
+      }
+      setFolderRules((rules) => withAnalysis(rules, dir, analysed));
+    },
+    [folders, notify, setFolderRules],
+  );
+
+  const analysisFolders = useMemo(() => {
+    if (!activityOpen) return [];
+    const counts = new Map<string, number>();
+    for (const item of active) if (!isExcluded(item.id, folderRules.unanalysed)) counts.set(item.root, (counts.get(item.root) ?? 0) + 1);
+    return orderedRoots([...counts.keys()].sort((a, b) => a.localeCompare(b, 'fr')), folderRules.analysisOrder).map((root) => ({ root, count: counts.get(root)! }));
+  }, [activityOpen, active, folderRules]);
+
+  const skipAnalysis = async (root: string) => {
+    const confirmed = await dialogs.confirm({
+      title: `Ne plus analyser « ${root} » ?`,
+      message: 'Ce que l’analyse sait déjà de ses photos est effacé. Elles restent dans la galerie, et vous pourrez rallumer ce dossier dans les Réglages.',
+      confirmLabel: 'Ne plus analyser',
+    });
+    if (confirmed) await setAnalysed(root, false);
+  };
 
   // ---------------------------------------------------------------------------
   // Visionneuse
@@ -187,7 +246,7 @@ export default function App() {
   // Lieu affiché en grand à la place de la carte : ⌘A et la taille des vignettes portent sur ses photos.
   const [placeItems, setPlaceItems] = useState<MediaItem[] | null>(null);
   const selectable = placeItems ?? sorted;
-  const inGrid = isGalleryView || placeItems !== null;
+  const inGrid = isGalleryView || placeItems !== null || view === 'cleanup:unreadable';
 
   const openPalette = () =>
     setPalette(
@@ -216,6 +275,7 @@ export default function App() {
         resizeTiles,
         setTheme: (theme) => setSettings((current) => ({ ...current, theme })),
         showShortcuts: () => setShortcutsOpen(true),
+        showActivity,
       }),
     );
 
@@ -237,7 +297,9 @@ export default function App() {
   // Rendu
   // ---------------------------------------------------------------------------
 
-  const title = currentAlbum ? currentAlbum.name : collection ? collection.name : view === 'settings' ? 'Réglages' : NAV_LABELS[view as CoreViewId];
+  const { cleanupId, cleanupGallery } = data;
+  const openCleanup = () => navigate('cleanup');
+  const title = currentAlbum ? currentAlbum.name : collection ? collection.name : cleanupId ? CLEANUP_LABELS[cleanupId as CleanupId].title : view === 'settings' ? 'Réglages' : NAV_LABELS[view as CoreViewId];
   const allSelectedFavorites = selectedIds.length > 0 && selectedIds.every((id) => favorites.has(id));
 
   // Barre d'état : ce qui est affiché, ou ce qui est sélectionné.
@@ -265,6 +327,7 @@ export default function App() {
           onUnhideAll={library.unhideAll}
           libraryCount={library.items.length}
           onClearLibrary={actions.clearLibrary}
+          analysis={{ libraryItems: data.loadedItems, unanalysed: folderRules.unanalysed, onAnalysedChange: (dir, analysed) => void setAnalysed(dir, analysed), onDetails: showActivity }}
         />
       );
     }
@@ -293,14 +356,45 @@ export default function App() {
           analysis={settings.analysis}
           onResume={() => setSettings((current) => ({ ...current, analysis: true }))}
           onOpen={(id) => navigate(`collection:${id}`)}
+          onDetails={showActivity}
         />
       );
     }
-    if (view === 'duplicates' && hasLibrary) {
+    if (view === 'cleanup' && hasLibrary) {
+      return (
+        <CleanupView
+          search={duplicateSearch}
+          cleanup={data.cleanup}
+          unreadable={data.unreadable}
+          unopened={library.unopened.length}
+          keptCount={library.kept.size}
+          onUnkeep={library.unkeepAll}
+          onOpen={(id) => navigate(`cleanup:${id}` satisfies CleanupViewId)}
+        />
+      );
+    }
+    if (view === 'cleanup:unreadable' && hasLibrary) {
+      return (
+        <UnreadableView
+          items={sorted}
+          unopened={library.unopened}
+          selection={selection}
+          onToggleSelect={toggleSelect}
+          onSelectAll={() => selector.selectAll(sorted)}
+          onBack={openCleanup}
+        />
+      );
+    }
+    if (view === 'cleanup:duplicates' && hasLibrary) {
       return (
         <Suspense fallback={null}>
           <DuplicatesView
-            items={active}
+            search={duplicateSearch}
+            libraryItems={data.loadedItems}
+            rules={folderRules}
+            onRulesChange={setFolderRules}
+            onDetails={showActivity}
+            onBack={openCleanup}
             favorites={favorites}
             albums={albums}
             places={library.manualPlaces}
@@ -350,6 +444,10 @@ export default function App() {
         view={view}
         currentAlbum={currentAlbum}
         collection={collection}
+        cleanup={cleanupGallery}
+        blur={settings.blur}
+        onBlurChange={(blur) => setSettings((current) => ({ ...current, blur }))}
+        onCleanup={openCleanup}
         viewItems={data.viewItems}
         filtered={data.filtered}
         sorted={sorted}
@@ -391,6 +489,7 @@ export default function App() {
         onNavigate={navigate}
         onCreateAlbum={() => void actions.createAlbum()}
         onClose={() => setMenuOpen(false)}
+        onDetails={showActivity}
         dragActive={drag !== null}
         dropOver={drag?.over ?? null}
       />
@@ -414,6 +513,14 @@ export default function App() {
               onDownload={() => void actions.downloadIds(selectedIds)}
               onExport={() => void actions.exportInformation(selectedIds)}
               onTrash={() => actions.trashIds(selectedIds)}
+              onKeep={
+                cleanupGallery
+                  ? () => {
+                      library.keepItems(selectedIds);
+                      clearSelection();
+                    }
+                  : undefined
+              }
               onRestore={() => actions.restoreIds(selectedIds)}
               onDeletePermanently={() => void actions.deletePermanently(selectedIds)}
             />
@@ -425,7 +532,7 @@ export default function App() {
               showSearch={hasLibrary && (isGalleryView || isPlaces)}
               sort={settings.sort}
               onSortChange={(sort) => setSettings((current) => ({ ...current, sort }))}
-              showSort={hasLibrary && isGalleryView}
+              showSort={hasLibrary && isGalleryView && !cleanupGallery}
               canSelect={hasLibrary && (isGalleryView || isPlaces) && sorted.length > 0}
               onStartSelection={() => setSelection(new Set())}
               onAddFolder={openFolderPicker}
@@ -434,6 +541,7 @@ export default function App() {
               onCancelImport={library.cancelImport}
               copyStatus={actions.copyStatus}
               onCancelCopy={actions.cancelCopy}
+              onDetails={showActivity}
             />
           )}
         </header>
@@ -537,6 +645,31 @@ export default function App() {
             onClose={() => setPlaceTarget(null)}
           />
         </Suspense>
+      )}
+
+      {activityOpen && (
+        <ActivityPanel
+          waiting={library.queue.waiting}
+          onMove={library.moveInQueue}
+          onRemove={library.removeFromQueue}
+          analysisFolders={analysisFolders}
+          onMoveAnalysis={(root, index) =>
+            setFolderRules((rules) => ({
+              ...rules,
+              analysisOrder: moveTo(
+                analysisFolders.map((folder) => ({ id: folder.root })),
+                root,
+                index,
+              ).map(({ id }) => id),
+            }))
+          }
+          onSkipAnalysis={(root) => void skipAnalysis(root)}
+          onPauseAnalysis={() => {
+            setSettings((current) => ({ ...current, analysis: false }));
+            pauseAnalysis().catch(() => undefined);
+          }}
+          onClose={closeActivity}
+        />
       )}
 
       {drag && <DragGhost drag={drag} albums={albums} />}

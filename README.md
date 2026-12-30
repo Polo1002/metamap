@@ -42,8 +42,13 @@ Ces liens sont aussi dans MetaMap : menu Aide de l'application Mac, et Réglages
 - **Palette de commandes (⌘K)** : aller à une vue ou un album, trier, changer le thème ou la taille des vignettes, exporter, ouvrir un fichier par son nom. `?` affiche l'aide des raccourcis.
 - **Export des informations** en CSV (tableur Excel ou Numbers en français) : nom, dossier, date, appareil, objectif, réglages, dimensions, durée, codec, coordonnées, ville, lieu ajouté à la main, taille, favori, albums.
 - **Lieu ajouté à la main** pour une photo sans GPS (appareil photo, scan) ou au GPS faux : sur la carte, par une ville de la liste hors ligne, ou comme une photo prise peu avant ou après (MetaMap la propose). Le lieu est gardé dans MetaMap, le fichier n'est pas modifié. Depuis le panneau d'informations ou le clic droit, pour une ou plusieurs photos.
-- **Doublons** : les fichiers identiques octet pour octet (même photo enregistrée plusieurs fois, sous un autre nom ou dans un autre dossier). Les groupes s'affichent pendant la recherche, qu'on peut arrêter puis reprendre.
+- **Ménage** : un onglet pour faire de la place, par sorte de fichiers. Doublons, photos et vidéos floues (trois niveaux de sévérité), fichiers de plus de 100 Mo, vidéos de moins de deux secondes, très petites images, reçus et papiers. Rien n'est coché d'avance ; « Garder » retire une photo de la liste pour de bon.
+  - *Fichiers illisibles* : vides, abîmés ou d'un format que macOS ne connaît pas. Ils ne s'affichent que là, et cette page n'existe que s'il y en a ; « Réessayer » les fait relire.
+  - *Le flou est une mesure, pas un jugement* : un ciel ou un mur lisse peut se retrouver dans la liste, et une vidéo est jugée sur une seule image. Les photos floues, les papiers et les fichiers abîmés viennent de l'analyse des photos, donc de l'application Mac seulement.
+- **Activité** : un panneau montre chaque travail en cours (lecture, analyse, doublons, copie, rangement) avec sa vitesse, son temps restant, ses nombres et ses courbes. La file d'attente des dossiers s'y réordonne pendant la lecture, et l'ordre de l'analyse aussi. Sur batterie, l'analyse attend ; « Analyser maintenant » la lance quand même. Un dossier est lu à la fois par disque, et jusqu'à trois disques différents avancent ensemble.
+- **Doublons** (dans Ménage) : les fichiers identiques octet pour octet (même photo enregistrée plusieurs fois, sous un autre nom ou dans un autre dossier). Les groupes s'affichent pendant la recherche, qu'on peut arrêter puis reprendre.
   - *La copie gardée* est celle qui a ses fichiers d'informations (`.xmp`, `.aae`, `.json`), puis celle du dossier le plus parlant (`20190420_Bruges` plutôt que `DCIM`), l'original plutôt que « (1) », la moins enfouie. On peut en choisir une autre.
+  - *Dossiers prioritaires et dossiers exclus* : la copie d'un dossier prioritaire est toujours celle qu'on garde, avec les informations des autres ; un dossier exclu n'est jamais comparé et ses fichiers ne bougent pas.
   - *Elle reprend ce que les autres ont en plus* : favori, albums, lieu ajouté et, dans l'application Mac, étiquettes et commentaires du Finder, et la plus ancienne date de fichier plausible (ni 1er janvier 1980, ni date d'avant la prise de vue). Son contenu n'est jamais modifié.
   - *Ce qui se contredit est mis à part* (lieux ajoutés différents, étiquettes différentes, fichiers d'informations différents) : ces groupes sont signalés et ne partent pas avec « Mettre les copies en trop à la corbeille ».
   - *Sans risque* : avant toute mise à la corbeille, l'application Mac vérifie que chaque fichier n'a pas changé et compare en entier ceux de plus de 4 Mo. ⌘Z remet tout en place, dates et étiquettes comprises. Chaque disque est comparé à part : une copie gardée sur un autre disque sert peut-être de sauvegarde, elle n'est jamais proposée.
@@ -101,9 +106,10 @@ L'application Mac (macOS 13 ou plus récent) est construite avec [Tauri](https:/
 - **Lecture qui reprend** : pendant une longue lecture, ce qui est lu est gardé toutes les 5 secondes. Arrêtée, ou interrompue par la fermeture de l'application, elle repart de là où elle en était. Le temps restant est affiché, et les nouvelles photos apparaissent au fur et à mesure, même si le dossier en contient d'autres déjà ouverts. La première lecture d'un disque dur reste longue (quelques dizaines de fichiers par seconde) ; les suivantes ne relisent que ce qui a changé.
 - **Vignettes fabriquées par macOS** (ImageIO pour les photos, AVFoundation pour les vidéos), bien plus rapides, et gardées sur le disque dans `~/Library/Caches/com.polo1002.metamap/thumbnails` (1 Go au plus ; effaçables depuis les Réglages).
 - **Vignettes préparées à l'avance** : sur secteur, celles de toute la bibliothèque sont fabriquées en arrière-plan (vue affichée d'abord, puis de la plus récente à la plus ancienne), en basse priorité et seulement quand l'écran ne demande rien. Pause sur batterie, en mode économie d'énergie, et avant de dépasser la place prévue. L'avancement est affiché dans les Réglages.
-- **Analyse des photos en arrière-plan** : contenu, texte, codes QR, visages, netteté, note de beauté (macOS 15 ou plus) et empreinte de ressemblance, avec les outils de macOS (Vision). Elle sert à la recherche et à la page Explorer ; les photos semblables et le tri sont à venir.
+- **Analyse des photos en arrière-plan** : contenu, texte, codes QR, visages, netteté, note de beauté (macOS 15 ou plus) et empreinte de ressemblance, avec les outils de macOS (Vision). Elle sert à la recherche, à la page Explorer et à l'onglet Ménage ; les photos semblables sont à venir.
   - La photo n'est ouverte qu'une fois pour sa vignette et son analyse, et seulement lue. Environ 70 ms par photo sur un Mac M3.
-  - Mêmes règles que les vignettes : sur secteur, en basse priorité, quand l'écran ne demande rien. Les Réglages montrent l'avancement et permettent de la mettre en pause, de la lancer sur batterie ou de tout effacer.
+  - Mêmes règles que les vignettes : sur secteur, en basse priorité, quand l'écran ne demande rien. Les Réglages permettent de la mettre en pause, de choisir sa vitesse, de la laisser continuer sur batterie, de ne pas lire le texte (environ deux fois plus rapide) ou de laisser les vidéos de côté, d'écarter des dossiers et de tout effacer.
+  - Sur un disque lent (disque dur, NAS), les fichiers suivants sont lus d'avance pendant que l'analyse travaille sur les précédents.
   - Les résultats sont gardés dans `~/Library/Application Support/com.polo1002.metamap/analyse.sqlite` : seules les photos nouvelles ou modifiées sont analysées ensuite. Une photo déplacée, renommée ou copiée garde la sienne ; une photo effacée du disque est oubliée.
   - Au premier lancement d'une version, macOS prépare sa lecture du texte pendant une demi-minute environ, avant la première photo. MetaMap se relance un instant sans fenêtre pour cela : sinon, macOS 27 ne lit aucun texte jusqu'à la fermeture de l'application.
   - Les fichiers d'iCloud ou de Google Drive qui ne sont pas téléchargés sur le Mac sont laissés de côté.
@@ -190,7 +196,7 @@ Le dossier `dist/` est un site statique : il peut être hébergé tel quel (Clou
 
 `e2e/parcours.test.mjs` fabrique une petite bibliothèque (photos avec date, appareil et lieu dans les EXIF, une capture d'écran, une copie exacte) puis parcourt la version compilée comme un utilisateur : import, filtres, lieu ajouté puis annulé avec ⌘Z, favoris et nouvel album, favori qui suit une photo renommée, retouche qui garde ses métadonnées, doublons, palette de commandes, export CSV, sans aucune erreur dans la page. Il tourne dans la CI à chaque envoi (Chromium) ; `E2E_BROWSER=webkit npm run e2e` l'essaie dans le moteur de Safari, `E2E_CAPTURES=<dossier>` enregistre une capture de chaque étape, et `E2E_BASE=/metamap/` sert la page dans un sous-dossier, comme GitHub Pages (après `npx vite build --base /metamap/`).
 
-`e2e/rangement.test.mjs` essaie ce qui n'existe que dans l'application Mac (rangement, lecture arrêtée puis reprise, fichiers déplacés dans le Finder, copie) : la page reçoit un faux Mac, avec un petit disque en mémoire. Les vrais déplacements sont vérifiés par `cargo test --lib organize`, les vraies copies par `cargo test --lib copy` ; `METAMAP_VOLUME=<disque d'essai> cargo test --lib autre_disque -- --ignored` les essaie sur un autre format de disque.
+`e2e/rangement.test.mjs` essaie ce qui n'existe que dans l'application Mac (rangement, lecture arrêtée puis reprise, fichiers déplacés dans le Finder, copie, onglet Ménage, panneau Activité, réglages de l'analyse) : la page reçoit un faux Mac, avec un petit disque en mémoire. Les vrais déplacements sont vérifiés par `cargo test --lib organize`, les vraies copies par `cargo test --lib copy` ; `METAMAP_VOLUME=<disque d'essai> cargo test --lib autre_disque -- --ignored` les essaie sur un autre format de disque.
 
 ### Mesurer les performances
 
@@ -249,6 +255,8 @@ src/
 │   ├── useAutoCollections.ts  Collections de la page Explorer, tenues à jour (Mac)
 │   ├── useSelection.ts     Sélection (clic, Maj, mois, rectangle)
 │   ├── useItemActions.ts   Actions sur des éléments : albums, corbeille, export, copie
+│   ├── useDuplicateSearch.ts  Recherche des doublons, gardée d'une page à l'autre, arrêt et reprise
+│   ├── useCleanup.ts       Fichiers de l'onglet Ménage : flous, lourds, papiers, illisibles
 │   ├── useCopy.ts          Copie vérifiée vers un dossier : avancement et bilan (Mac)
 │   ├── useAppShortcuts.ts  Raccourcis clavier et commandes de la barre de menus du Mac
 │   ├── useFolderDrop.ts    Dossiers déposés sur la fenêtre
@@ -279,6 +287,10 @@ src/
 │   ├── filters.ts          Filtres rapides et leurs nombres (testés)
 │   ├── exportCsv.ts        Export des informations en CSV (testé)
 │   ├── manualPlaces.ts     Lieux ajoutés à la main, suggestions, recherche de ville (testés)
+│   ├── activity.ts         Travaux en cours : nombres, vitesse, temps restant, courbes (testés)
+│   ├── importQueue.ts      File d'attente des dossiers : un par disque, ordre modifiable (testée)
+│   ├── folderRules.ts      Dossiers prioritaires, exclus ou non analysés (testés)
+│   ├── cleanup.ts          Sortes de fichiers à trier, seuils du flou (testés)
 │   ├── duplicates.ts       Doublons : candidats de même taille, groupes, copie à garder (testés)
 │   ├── duplicateMerge.ts   Ce que la copie gardée reprend des autres, et ce qui se contredit (testé)
 │   ├── duplicateSearch.ts  Recherche des doublons par petits lots
@@ -311,6 +323,8 @@ src/
     ├── GalleryPage.tsx     Page de galerie : filtres, actions de la vue, galerie
     ├── PlaceDialog.tsx     Choisir le lieu d'une photo
     ├── DuplicatesView.tsx  Page des doublons
+    ├── cleanup/            Onglet Ménage, fichiers illisibles, règles des dossiers
+    ├── activity/           Panneau Activité et courbes
     ├── organize/           Aperçu d'un rangement, avancée et rangements faits
     ├── CommandPalette.tsx  Palette de commandes (⌘K)
     ├── ShortcutsHelp.tsx   Aide des raccourcis (?)

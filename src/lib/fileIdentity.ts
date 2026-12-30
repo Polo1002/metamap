@@ -43,9 +43,10 @@ const stateOf = (item: MediaItem) => `${item.id}\n${item.size}\n${item.lastModif
 
 /**
  * Empreintes des éléments, par identifiant ; un fichier illisible (disque débranché) n'y est pas.
- * `stop` est demandé entre deux lots : le reste sera calculé une autre fois.
+ * `stop` est demandé entre deux lots : le reste sera calculé une autre fois. `stoppable` : l'arrêt des
+ * doublons (`stopDuplicates`) interrompt aussi le lot en cours.
  */
-export async function identifyItems(items: readonly MediaItem[], stop: () => boolean): Promise<Map<string, string>> {
+export async function identifyItems(items: readonly MediaItem[], stop: () => boolean, stoppable = false): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   let pending = items.filter((item) => {
     const hash = known.get(stateOf(item));
@@ -65,7 +66,7 @@ export async function identifyItems(items: readonly MediaItem[], stop: () => boo
   for (let index = 0; index < pending.length && !stop(); index += BATCH) {
     const batch = pending.slice(index, index + BATCH);
     const native = isDesktopApp && batch.every((item) => item.file.path);
-    const hashes = native ? await identifyFiles(batch.map((item) => item.file.path!)).catch(() => []) : await Promise.all(batch.map((item) => identifyFile(item.file)));
+    const hashes = native ? await identifyFiles(batch.map((item) => item.file.path!), stoppable).catch(() => []) : await Promise.all(batch.map((item) => identifyFile(item.file)));
     const fresh: StoredPrint[] = [];
     batch.forEach((item, position) => {
       const hash = hashes[position];

@@ -20,13 +20,16 @@ const NATIVE_BATCH = 64;
 /** Deux lots en cours : macOS lit le suivant pendant que la page range le précédent. */
 const NATIVE_CONCURRENCY = NATIVE_BATCH * 2;
 
-export interface IndexResult {
-  items: MediaItem[];
+export interface IndexCounts {
   failed: number;
   /** Repris de la bibliothèque déjà affichée, du cache des métadonnées, ou lus dans le fichier. */
   reused: number;
   fromCache: number;
   extracted: number;
+}
+
+export interface IndexResult extends IndexCounts {
+  items: MediaItem[];
 }
 
 export async function indexSources(
@@ -37,7 +40,7 @@ export async function indexSources(
     cached: Map<string, CachedRecord>;
     fresh: CachedRecord[];
     /** Appelé après chaque fichier, avec les éléments déjà prêts (liste en cours de remplissage). */
-    onProgress: (done: number, items: readonly MediaItem[]) => void;
+    onProgress: (done: number, items: readonly MediaItem[], counts: IndexCounts) => void;
     /** Appelé pour chaque fichier illisible : c'est peut-être le disque qui est parti. */
     onFailed?: () => void;
   },
@@ -109,7 +112,7 @@ export async function indexSources(
         options.onFailed?.();
       }
       done += 1;
-      options.onProgress(done, items);
+      options.onProgress(done, items, { failed, reused, fromCache, extracted });
     }
   };
 

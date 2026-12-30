@@ -22,7 +22,20 @@ const SCHEMA_VERSION: i64 = 1;
 const MAX_ATTEMPTS: i64 = 2;
 /// Lectures de texte ratées au bout desquelles on n'insiste plus pour une photo.
 const MAX_TEXT_FAILURES: i64 = 3;
+const TEXT_SKIPPED: i64 = -1;
 const MARK_BYTES: u64 = 64 * 1024;
+
+/// Netteté en dessous de laquelle une photo peut être proposée comme floue ; l'interface choisit
+/// ensuite son seuil, plus bas (src/lib/cleanup.ts).
+const MAYBE_BLURRED: f32 = 14.0;
+/// Visage assez net pour que la photo ne soit pas proposée, malgré un fond flou.
+const CLEAR_FACE: f32 = 0.4;
+/// Un peu douce mais réussie : pas proposée. Sous BLURRED, la note de beauté ne compte plus : elle
+/// trouve jolies 4 photos sur 5 floutées exprès (essai `nettete_mesuree`, vision.rs).
+const BLURRED: f32 = 8.0;
+const NICE: f32 = 0.6;
+/// Quelques lettres peuvent être lues par erreur ; au-delà, l'image est nette.
+const READ_LETTERS: usize = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE photos (
@@ -32,6 +45,7 @@ CREATE TABLE photos (
   modified INTEGER NOT NULL,
   -- 0 : à revoir, le texte n'a pas pu être lu.
   version INTEGER NOT NULL,
+  -- -1 : texte pas demandé (réglage).
   text_failures INTEGER NOT NULL DEFAULT 0,
   mark BLOB NOT NULL,
   readable INTEGER NOT NULL,
@@ -98,6 +112,8 @@ pub struct Store {
     connection: Connection,
     path: PathBuf,
     version: i64,
+    /// Faux : les photos vues sans lire leur texte sont complètes.
+    text_wanted: bool,
     /// Pour chercher dans les résultats ; chargé à la première recherche.
     index: Option<Index>,
 }
@@ -109,6 +125,24 @@ pub struct Details {
     pub labels: Vec<String>,
     pub text: String,
     pub codes: Vec<String>,
+}
+
+/// Fichier à trier, et son état quand il a été vu : modifié depuis, il n'est plus concerné.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct SortedFile {
+    pub path: String,
+    pub size: i64,
+    pub modified: i64,
+    pub sharpness: f32,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ToSort {
+    /// Peut-être floues, de la plus floue à la moins floue.
+    pub blurry: Vec<SortedFile>,
+    pub unreadable: Vec<SortedFile>,
+    /// Reçus, notes, captures : images « utilitaires » selon macOS.
+    pub documents: Vec<SortedFile>,
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(json: &str) -> Vec<T> {
@@ -131,8 +165,18 @@ impl Store {
             connection,
             path: path.to_path_buf(),
             version: ANALYSIS_VERSION * 1000 + engine,
+            text_wanted: true,
             index: None,
         })
+    }
+
+    pub fn want_text(&mut self, wanted: bool) {
+        self.text_wanted = wanted;
+    }
+
+    /// Plus petite valeur de `text_failures` d'une photo entièrement vue.
+    fn complete_from(&self) -> i64 {
+        if self.text_wanted { 0 } else { TEXT_SKIPPED }
     }
 
     /// Photos qui répondent à chaque recherche, de la plus belle à la moins belle.
@@ -205,8 +249,10 @@ impl Store {
     /// Photos déjà vues par cette version de l'analyse, et l'état de leur fichier à ce moment-là.
     pub fn known(&self) -> rusqlite::Result<HashMap<String, FileState>> {
         self.connection
-            .prepare("SELECT path, size, modified FROM photos WHERE version = ?1")?
-            .query_map([self.version], |row| {
+            .prepare(
+                "SELECT path, size, modified FROM photos WHERE version = ?1 AND text_failures >= ?2",
+            )?
+            .query_map([self.version, self.complete_from()], |row| {
                 Ok((
                     row.get(0)?,
                     FileState {
@@ -221,9 +267,10 @@ impl Store {
     pub fn is_fresh(&self, path: &str, state: FileState) -> rusqlite::Result<bool> {
         self.connection
             .prepare(
-                "SELECT 1 FROM photos WHERE path = ?1 AND size = ?2 AND modified = ?3 AND version = ?4",
+                "SELECT 1 FROM photos WHERE path = ?1 AND size = ?2 AND modified = ?3 AND version = ?4
+                 AND text_failures >= ?5",
             )?
-            .exists(params![path, state.size, state.modified, self.version])
+            .exists(params![path, state.size, state.modified, self.version, self.complete_from()])
     }
 
     /// Un autre fichier analysé fait-il la même taille ? Sinon, inutile de calculer la signature.
@@ -236,13 +283,13 @@ impl Store {
     /// Reprend l'analyse du même contenu vu à un autre endroit : photo déplacée, renommée, copiée,
     /// ou dont seule la date a changé. Rend vrai si c'est fait.
     pub fn adopt(&mut self, path: &str, state: FileState, mark: &Mark) -> rusqlite::Result<bool> {
-        let version = self.version;
+        let (version, complete_from) = (self.version, self.complete_from());
         let transaction = self.connection.transaction()?;
         let twin: Option<(i64, String)> = transaction
             .query_row(
                 "SELECT id, path FROM photos WHERE size = ?1 AND mark = ?2 AND version = ?3
-                 ORDER BY path = ?4 DESC LIMIT 1",
-                params![state.size, mark.as_slice(), version, path],
+                 AND text_failures >= ?5 ORDER BY path = ?4 DESC LIMIT 1",
+                params![state.size, mark.as_slice(), version, path, complete_from],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -263,8 +310,8 @@ impl Store {
         } else {
             transaction.execute("DELETE FROM photos WHERE path = ?1", [path])?;
             transaction.execute(
-                "INSERT INTO photos (path, size, modified, version, mark, readable, beauty, utility, sharpness)
-                 SELECT ?1, size, ?2, version, mark, readable, beauty, utility, sharpness
+                "INSERT INTO photos (path, size, modified, version, text_failures, mark, readable, beauty, utility, sharpness)
+                 SELECT ?1, size, ?2, version, text_failures, mark, readable, beauty, utility, sharpness
                  FROM photos WHERE id = ?3",
                 params![path, state.modified, id],
             )?;
@@ -296,7 +343,9 @@ impl Store {
     ) -> rusqlite::Result<bool> {
         let json = |value: serde_json::Result<String>| value.unwrap_or_else(|_| "[]".into());
         let transaction = self.connection.transaction()?;
-        let text_failures = if found.is_some_and(|found| found.text.is_none()) {
+        let text_failures = if found.is_some_and(|found| found.text_skipped) {
+            TEXT_SKIPPED
+        } else if found.is_some_and(|found| found.text.is_none()) {
             let before: Option<i64> = transaction
                 .query_row(
                     "SELECT text_failures FROM photos WHERE path = ?1 AND mark = ?2",
@@ -304,11 +353,11 @@ impl Store {
                     |row| row.get(0),
                 )
                 .optional()?;
-            before.unwrap_or(0) + 1
+            before.unwrap_or(0).max(0) + 1
         } else {
             0
         };
-        let complete = text_failures == 0 || text_failures >= MAX_TEXT_FAILURES;
+        let complete = text_failures <= 0 || text_failures >= MAX_TEXT_FAILURES;
         transaction.execute("DELETE FROM photos WHERE path = ?1", [path])?;
         transaction.execute("DELETE FROM attempts WHERE path = ?1", [path])?;
         transaction.execute(
@@ -419,16 +468,91 @@ impl Store {
         if present.iter().any(|root| !root.is_dir()) {
             return Ok(0);
         }
+        self.remove(&missing)?;
+        Ok(missing.len())
+    }
+
+    /// Oublie tout ce qui est dans ces dossiers (réglage « ne pas analyser »).
+    pub fn forget_under(&mut self, folders: &[PathBuf]) -> rusqlite::Result<usize> {
+        let paths: Vec<String> = self
+            .connection
+            .prepare("SELECT path FROM photos UNION SELECT path FROM attempts")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let gone: Vec<String> = paths
+            .into_iter()
+            .filter(|path| folders.iter().any(|dir| Path::new(path).starts_with(dir)))
+            .collect();
+        self.remove(&gone)?;
+        Ok(gone.len())
+    }
+
+    /// Redonne leur chance aux fichiers que macOS n'a pas su ouvrir.
+    pub fn retry_unreadable(&mut self) -> rusqlite::Result<usize> {
+        let paths: Vec<String> = self
+            .connection
+            .prepare("SELECT path FROM photos WHERE readable = 0")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        self.remove(&paths)?;
+        Ok(paths.len())
+    }
+
+    fn remove(&mut self, paths: &[String]) -> rusqlite::Result<()> {
         let transaction = self.connection.transaction()?;
-        for path in &missing {
+        for path in paths {
             transaction.execute("DELETE FROM photos WHERE path = ?1", [path])?;
             transaction.execute("DELETE FROM attempts WHERE path = ?1", [path])?;
         }
         transaction.commit()?;
         if let Some(index) = &mut self.index {
-            missing.iter().for_each(|path| index.remove(path));
+            paths.iter().for_each(|path| index.remove(path));
         }
-        Ok(missing.len())
+        Ok(())
+    }
+
+    /// Fichiers à trier : illisibles, peut-être flous, documents.
+    pub fn to_sort(&self) -> rusqlite::Result<ToSort> {
+        let mut found = ToSort::default();
+        let mut statement = self.connection.prepare(
+            "SELECT path, size, modified, readable, sharpness, beauty, utility, faces, text
+             FROM photos LEFT JOIN contents USING (id)
+             WHERE readable = 0 OR utility = 1 OR sharpness < ?1",
+        )?;
+        let mut rows = statement.query([MAYBE_BLURRED])?;
+        while let Some(row) = rows.next()? {
+            let file = SortedFile {
+                path: row.get(0)?,
+                size: row.get(1)?,
+                modified: row.get(2)?,
+                sharpness: row.get::<_, Option<f32>>(4)?.unwrap_or_default(),
+            };
+            if !row.get::<_, bool>(3)? {
+                found.unreadable.push(file);
+            } else if row.get::<_, Option<bool>>(6)? == Some(true) {
+                found.documents.push(file);
+            } else {
+                let faces: Vec<Face> =
+                    from_json(&row.get::<_, Option<String>>(7)?.unwrap_or_default());
+                let letters = row
+                    .get::<_, Option<String>>(8)?
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|letter| letter.is_alphanumeric())
+                    .count();
+                let beauty: Option<f32> = row.get(5)?;
+                if letters < READ_LETTERS
+                    && (file.sharpness < BLURRED || beauty.is_none_or(|beauty| beauty < NICE))
+                    && !faces.iter().any(|face| face.quality >= CLEAR_FACE)
+                {
+                    found.blurry.push(file);
+                }
+            }
+        }
+        found
+            .blurry
+            .sort_by(|a, b| a.sharpness.total_cmp(&b.sharpness));
+        Ok(found)
     }
 
     /// Place occupée sur le disque.
@@ -530,6 +654,7 @@ mod tests {
                 trust: 2,
             }],
             text: Some(text.into()),
+            text_skipped: false,
             codes: vec!["https://exemple.fr".into()],
             faces: vec![Face {
                 x: 0.1,
@@ -682,6 +807,108 @@ mod tests {
         // Un essai réussi efface l'ardoise.
         assert!(store.save(&path, state, &mark, Some(&found("lu"))).unwrap());
         assert!(!store.save(&path, state, &mark, Some(&partial)).unwrap());
+    }
+
+    #[test]
+    fn un_texte_pas_demande_suffit_tant_que_le_reglage_ne_change_pas() {
+        let bench = Bench::new("sans-texte");
+        let (path, state, mark) = bench.photo("a.jpg", b"aaaa");
+        let mut store = bench.store();
+        store.want_text(false);
+        let partial = Findings {
+            text: None,
+            text_skipped: true,
+            ..found("")
+        };
+        assert!(store.save(&path, state, &mark, Some(&partial)).unwrap());
+        assert!(store.is_fresh(&path, state).unwrap() && store.known().unwrap().len() == 1);
+        // La copie suit le même régime que l'original.
+        let (copy, copy_state, copy_mark) = bench.photo("b.jpg", b"aaaa");
+        assert!(store.adopt(&copy, copy_state, &copy_mark).unwrap());
+        store.want_text(true);
+        assert!(store.known().unwrap().is_empty() && !store.is_fresh(&copy, state).unwrap());
+        assert!(!store.adopt(&copy, copy_state, &copy_mark).unwrap());
+        assert!(store.save(&path, state, &mark, Some(&found("lu"))).unwrap());
+        store.want_text(false);
+        assert_eq!(store.known().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn les_fichiers_a_trier_sont_les_illisibles_les_flous_et_les_documents() {
+        let bench = Bench::new("trier");
+        let mut store = bench.store();
+        let mut put = |name: &str, found: Option<Findings>| {
+            let (path, state, mark) = bench.photo(name, name.as_bytes());
+            store.save(&path, state, &mark, found.as_ref()).unwrap();
+        };
+        let blurred = |sharpness: f32| Findings {
+            sharpness,
+            faces: Vec::new(),
+            ..found("")
+        };
+        put("nette.jpg", Some(blurred(60.0)));
+        put("un peu floue.jpg", Some(blurred(6.0)));
+        put("floue.jpg", Some(blurred(2.0)));
+        put("illisible.jpg", None);
+        put(
+            "portrait.jpg",
+            Some(Findings {
+                faces: vec![Face {
+                    quality: 0.6,
+                    ..found("").faces[0].clone()
+                }],
+                ..blurred(2.0)
+            }),
+        );
+        put(
+            "belle.jpg",
+            Some(Findings {
+                beauty: Some(0.7),
+                ..blurred(10.0)
+            }),
+        );
+        put(
+            "belle mais floue.jpg",
+            Some(Findings {
+                beauty: Some(0.7),
+                ..blurred(3.0)
+            }),
+        );
+        put(
+            "panneau.jpg",
+            Some(Findings {
+                text: Some("Boulangerie du marché".into()),
+                ..blurred(2.0)
+            }),
+        );
+        put(
+            "reçu.jpg",
+            Some(Findings {
+                utility: Some(true),
+                ..blurred(2.0)
+            }),
+        );
+        let names = |files: &[SortedFile]| -> Vec<String> {
+            files
+                .iter()
+                .map(|file| file.path.rsplit('/').next().unwrap().to_string())
+                .collect()
+        };
+        let sorted = store.to_sort().unwrap();
+        assert_eq!(
+            names(&sorted.blurry),
+            ["floue.jpg", "belle mais floue.jpg", "un peu floue.jpg"]
+        );
+        assert_eq!(names(&sorted.unreadable), ["illisible.jpg"]);
+        assert_eq!(names(&sorted.documents), ["reçu.jpg"]);
+
+        assert_eq!(store.retry_unreadable().unwrap(), 1);
+        assert!(store.to_sort().unwrap().unreadable.is_empty());
+        assert_eq!(store.counts().unwrap(), (8, 0));
+        let folder = bench.0.join("photos");
+        assert_eq!(store.forget_under(&[bench.0.join("phot")]).unwrap(), 0);
+        assert_eq!(store.forget_under(&[folder]).unwrap(), 8);
+        assert_eq!(store.counts().unwrap(), (0, 0));
     }
 
     #[test]

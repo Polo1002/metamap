@@ -5,7 +5,7 @@
 //! `size` est le plus grand côté voulu. C'est bien plus rapide et économe que le décodage dans la
 //! page. Les vignettes sont rangées dans ~/Library/Caches/<identifiant>/thumbnails.
 
-use crate::analysis::{self, Analysis, Claim, Outcome};
+use crate::analysis::{self, Analysis, Claim, Options, Outcome, Pace, Task};
 use crate::files::AllowedRoots;
 use crate::vision;
 #[cfg(target_os = "macos")]
@@ -394,11 +394,50 @@ struct Job {
     size: u32,
     /// La photo n'est pas dans l'analyse, ou a changé depuis.
     analyse: bool,
+    /// Place dans la liste : la vue affichée d'abord.
+    rank: usize,
 }
+
+/// Fichiers d'un disque externe, d'une carte ou d'un NAS. Un seul fil le lit, fichier après fichier,
+/// pendant que les autres analysent ce qui est déjà lu ; et deux disques lents avancent ensemble.
+#[derive(Default)]
+struct SlowDisk {
+    volume: String,
+    waiting: VecDeque<Job>,
+    reading: bool,
+    /// Lus d'avance, prêts à être ouverts sans attendre le disque.
+    ready: VecDeque<ReadyJob>,
+    ready_bytes: u64,
+}
+
+struct ReadyJob {
+    job: Job,
+    path: PathBuf,
+    work: Work,
+    bytes: u64,
+}
+
+/// Lecture d'avance, par disque : au plus ce nombre de fichiers et d'octets.
+const AHEAD_FILES: usize = 8;
+const AHEAD_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Default)]
 struct PreparationState {
+    /// Fichiers du disque du Mac, assez rapide pour être lu au moment voulu.
     queue: VecDeque<Job>,
+    slow: Vec<SlowDisk>,
+    /// Photos à traiter en même temps, selon le rythme choisi.
+    limit: usize,
+    /// Fils au travail, quelle que soit la liste.
+    busy: usize,
+    pace: Pace,
+    on_battery: bool,
+    /// Photos que l'analyse doit voir : la bibliothèque, moins ce que les Réglages écartent.
+    to_analyse: usize,
+    /// Fichier commencé en dernier.
+    current: Option<String>,
+    /// Disques lents qui ont déjà leur fil de lecture.
+    readers: HashSet<String>,
     /// Change à chaque nouvelle liste : un travail fini en retard ne compte pas dans la suivante.
     pass: u64,
     total: usize,
@@ -438,6 +477,101 @@ pub struct AnalysisStatus {
     paused: Option<&'static str>,
     /// Il reste des photos à voir dans la liste.
     running: bool,
+    /// Fichiers écartés par les Réglages (vidéos, dossiers).
+    skipped: usize,
+    /// Nom du fichier commencé en dernier.
+    current: Option<String>,
+    /// Photos traitées en ce moment, et fichiers des disques lents lus d'avance.
+    workers: usize,
+    ahead: usize,
+}
+
+impl PreparationState {
+    /// Reste-t-il quelque chose à lire ou à traiter ?
+    fn has_work(&self) -> bool {
+        !self.queue.is_empty()
+            || self
+                .slow
+                .iter()
+                .any(|disk| disk.reading || !disk.waiting.is_empty() || !disk.ready.is_empty())
+    }
+
+    /// Plus de place prévue pour les vignettes : elles se feront à l'affichage. Seules restent les
+    /// photos à analyser.
+    fn drop_thumbnails_only(&mut self, analysing: bool) {
+        let needed = |job: &Job| analysing && job.analyse;
+        for queue in std::iter::once(&mut self.queue)
+            .chain(self.slow.iter_mut().map(|disk| &mut disk.waiting))
+        {
+            while queue.front().is_some_and(|job| !needed(job)) {
+                queue.pop_front();
+            }
+        }
+    }
+
+    /// Prochain fichier à traiter, dans l'ordre de la liste, parmi ceux qui ne font pas attendre un
+    /// disque lent.
+    fn next(&mut self) -> Option<Picked> {
+        let ahead = self
+            .slow
+            .iter()
+            .enumerate()
+            .filter_map(|(index, disk)| Some((disk.ready.front()?.job.rank, index)))
+            .min();
+        match (ahead, self.queue.front()) {
+            (Some((rank, index)), front) if front.is_none_or(|job| rank < job.rank) => {
+                let disk = &mut self.slow[index];
+                let ready = disk.ready.pop_front()?;
+                disk.ready_bytes -= ready.bytes;
+                Some(Picked::Ready(ready))
+            }
+            _ => self.queue.pop_front().map(Picked::Direct),
+        }
+    }
+
+    /// Prochain fichier à lire d'avance sur ce disque.
+    fn next_to_read(&mut self, volume: &str) -> Option<Job> {
+        if self.power.is_some() {
+            return None;
+        }
+        let disk = self.slow.iter_mut().find(|disk| disk.volume == volume)?;
+        if disk.ready.len() >= AHEAD_FILES || disk.ready_bytes >= AHEAD_BYTES {
+            return None;
+        }
+        let job = disk.waiting.pop_front()?;
+        disk.reading = true;
+        Some(job)
+    }
+
+    /// Un fichier de plus est fini.
+    fn count(&mut self, job: &Job, outcome: Outcome, thumbnail: bool) {
+        if thumbnail {
+            self.done = (self.done + 1).min(self.total);
+        }
+        if job.analyse && outcome == Outcome::Done {
+            self.analysed = (self.analysed + 1).min(self.to_analyse);
+        }
+    }
+}
+
+enum Picked {
+    Direct(Job),
+    Ready(ReadyJob),
+}
+
+impl Picked {
+    fn job(&self) -> &Job {
+        match self {
+            Picked::Direct(job) => job,
+            Picked::Ready(ready) => &ready.job,
+        }
+    }
+}
+
+/// Disque externe ou réseau qui contient ce fichier ; rien pour le disque du Mac.
+fn slow_volume(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("/Volumes/")?.split('/').next()?;
+    (!name.is_empty()).then(|| &path[..name.len() + "/Volumes/".len()])
 }
 
 impl Preparation {
@@ -459,9 +593,13 @@ fn status_of(state: &PreparationState, analysis: &Analysis) -> PreparationStatus
         },
         analysis: AnalysisStatus {
             done: state.analysed,
-            total: state.total,
+            total: state.to_analyse,
             paused: analysis.stopped().or(state.power),
-            running: state.active > 0 || !state.queue.is_empty(),
+            running: state.active > 0 || state.has_work(),
+            skipped: state.total.saturating_sub(state.to_analyse),
+            current: state.current.clone(),
+            workers: state.busy,
+            ahead: state.slow.iter().map(|disk| disk.ready.len()).sum(),
         },
     }
 }
@@ -527,9 +665,88 @@ fn only_online(_metadata: &fs::Metadata) -> bool {
     false
 }
 
-/// Prépare un fichier : sa vignette si elle manque (et s'il reste de la place), son analyse si elle
-/// est à faire. Le fichier n'est ouvert qu'une fois pour les deux. Rend les octets écrits dans le
-/// cache, et l'issue de l'analyse.
+/// Ce qu'il y a à faire pour un fichier.
+enum Look {
+    /// Rien : vignette déjà là, analyse déjà faite ou impossible.
+    Settled(Outcome),
+    Work(Work),
+}
+
+struct Work {
+    key: String,
+    shard: PathBuf,
+    thumbnail_missing: bool,
+    analysis: Result<Task, Outcome>,
+}
+
+/// Première étape : regarde ce qui manque, en lisant le moins possible.
+fn look(root: &Path, path: &Path, job: &Job, thumbnail_wanted: bool, analysis: &Analysis) -> Look {
+    let Ok(metadata) = fs::metadata(path) else {
+        return Look::Settled(Outcome::Later);
+    };
+    if only_online(&metadata) {
+        return Look::Settled(Outcome::Later);
+    }
+    let key = cache_key(path, &metadata, job.size);
+    let shard = shard_dir(root, &key);
+    let thumbnail_missing = thumbnail_wanted && find_cached(&shard, &key).is_none();
+    let claim = if job.analyse {
+        analysis.claim(&job.path, path, &metadata)
+    } else {
+        Claim::Settled(Outcome::Done)
+    };
+    let analysis = match claim {
+        Claim::Todo(task) => Ok(task),
+        Claim::Settled(outcome) if thumbnail_missing => Err(outcome),
+        Claim::Settled(outcome) => return Look::Settled(outcome),
+    };
+    Look::Work(Work {
+        key,
+        shard,
+        thumbnail_missing,
+        analysis,
+    })
+}
+
+/// Seconde étape : le fichier n'est ouvert qu'une fois pour sa vignette et son analyse. Rend les
+/// octets écrits dans le cache, et l'issue de l'analyse.
+fn carry_out(path: &Path, job: &Job, work: Work, analysis: &Analysis) -> (u64, Outcome) {
+    let task = work.analysis.and_then(|task| {
+        if analysis.stopped().is_none() && analysis.reads_text() {
+            vision::wait_for_text_reader();
+        }
+        analysis.start(&task).map_or(Ok(task), Err)
+    });
+    if task.is_err() && !work.thumbnail_missing {
+        return (0, task.err().unwrap_or(Outcome::Later));
+    }
+    let size = match &task {
+        Ok(_) => job.size.max(vision::ANALYSIS_SIZE),
+        Err(_) => job.size,
+    };
+    let image = std::panic::catch_unwind(|| decode(path, size))
+        .ok()
+        .flatten();
+    let mut written = 0;
+    if work.thumbnail_missing
+        && let Some(image) = &image
+        && let Some(thumbnail) = encode_jpeg(image, job.size)
+    {
+        written = store(&work.shard, &work.key, &thumbnail);
+    }
+    let outcome = match task {
+        Err(outcome) => outcome,
+        Ok(task) => {
+            let found = image
+                .as_ref()
+                .map(|image| vision::analyse(image, analysis.reads_text()));
+            analysis.finish(&task, path, found)
+        }
+    };
+    (written, outcome)
+}
+
+/// Les deux étapes à la suite, pour un fichier du disque du Mac.
 fn prepare_one(
     root: &Path,
     path: &Path,
@@ -537,61 +754,124 @@ fn prepare_one(
     thumbnail_wanted: bool,
     analysis: &Analysis,
 ) -> (u64, Outcome) {
-    let Ok(metadata) = fs::metadata(path) else {
-        return (0, Outcome::Later);
-    };
-    if only_online(&metadata) {
-        return (0, Outcome::Later);
+    match look(root, path, job, thumbnail_wanted, analysis) {
+        Look::Settled(outcome) => (0, outcome),
+        Look::Work(work) => carry_out(path, job, work, analysis),
     }
-    let key = cache_key(path, &metadata, job.size);
-    let shard = shard_dir(root, &key);
-    let thumbnail_missing = thumbnail_wanted && find_cached(&shard, &key).is_none();
-    if job.analyse && analysis.stopped().is_none() {
-        vision::wait_for_text_reader();
-    }
-    let claim = if job.analyse {
-        analysis.claim(&job.path, path, &metadata)
+}
+
+/// Lit un fichier d'avance : macOS le garde en mémoire, et l'ouvrir ensuite n'attend plus le disque.
+/// Rend le nombre d'octets lus.
+fn read_ahead(path: &Path) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    const BLOCK: u64 = 1024 * 1024;
+    const WHOLE: u64 = 64 * BLOCK;
+    let mut file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut buffer = vec![0u8; BLOCK as usize];
+    // Vidéos et très gros fichiers : le début suffit, avec la fin, où se trouve souvent le sommaire.
+    let head = if is_video(path) {
+        4 * BLOCK
+    } else if size > WHOLE {
+        8 * BLOCK
     } else {
-        Claim::Settled(Outcome::Done)
+        size
     };
-    let size = match &claim {
-        Claim::Todo(_) => job.size.max(vision::ANALYSIS_SIZE),
-        Claim::Settled(_) if thumbnail_missing => job.size,
-        Claim::Settled(outcome) => return (0, *outcome),
-    };
-    let image = std::panic::catch_unwind(|| decode(path, size))
-        .ok()
-        .flatten();
-    let mut written = 0;
-    if thumbnail_missing
-        && let Some(image) = &image
-        && let Some(thumbnail) = encode_jpeg(image, job.size)
-    {
-        written = store(&shard, &key, &thumbnail);
-    }
-    let outcome = match claim {
-        Claim::Settled(outcome) => outcome,
-        Claim::Todo(task) => {
-            let found = image.as_ref().map(|image| vision::analyse(image));
-            analysis.finish(&task, path, found)
+    let mut read = 0;
+    while read < head.min(size) {
+        match file.read(&mut buffer)? {
+            0 => break,
+            count => read += count as u64,
         }
-    };
-    (written, outcome)
+    }
+    if size > read {
+        file.seek(SeekFrom::Start(size.saturating_sub(BLOCK).max(read)))?;
+        while let count @ 1.. = file.read(&mut buffer)? {
+            read += count as u64;
+        }
+    }
+    Ok(read)
 }
 
 /// Pourquoi la préparation doit attendre : Mac sur batterie, ou en mode économie d'énergie.
-fn power_pause() -> Option<&'static str> {
+/// `battery_allowed` : l'utilisateur accepte de continuer sur batterie.
+fn power_pause(battery_allowed: bool) -> Option<&'static str> {
     if power::low_power_mode() {
         Some("économie d'énergie")
-    } else if power::on_battery() {
+    } else if !battery_allowed && power::on_battery() {
         Some("batterie")
     } else {
         None
     }
 }
 
+/// Fil de lecture d'un disque lent : regarde ce qui manque et lit les fichiers d'avance.
+fn read_loop<R: Runtime>(app: AppHandle<R>, volume: String) {
+    let Some(root) = cache_dir(&app) else { return };
+    set_priority(Pace::Normal);
+    let preparation = app.state::<Preparation>();
+    let analysis = app.state::<Analysis>();
+    loop {
+        let (job, pass, thumbnail_wanted) = {
+            let mut state = preparation.lock();
+            loop {
+                if let Some(job) = state.next_to_read(&volume) {
+                    break (job, state.pass, !state.cache_full);
+                }
+                state = preparation
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let _awake = power::StayActive::new();
+        wait_for_quiet_screen();
+        let seen = app
+            .state::<AllowedRoots>()
+            .check(&job.path)
+            .ok()
+            .map(|path| {
+                let look = look(&root, &path, &job, thumbnail_wanted, &analysis);
+                // Fichier illisible : la seconde étape s'en apercevra.
+                let bytes = match &look {
+                    Look::Work(_) => read_ahead(&path).unwrap_or(0),
+                    Look::Settled(_) => 0,
+                };
+                (path, look, bytes)
+            });
+        let mut state = preparation.lock();
+        if state.pass != pass {
+            continue;
+        }
+        let ready = match seen {
+            Some((path, Look::Work(work), bytes)) => Some((path, work, bytes)),
+            Some((_, Look::Settled(outcome), _)) => {
+                state.count(&job, outcome, thumbnail_wanted);
+                None
+            }
+            None => {
+                state.count(&job, Outcome::Later, thumbnail_wanted);
+                None
+            }
+        };
+        if let Some(disk) = state.slow.iter_mut().find(|disk| disk.volume == volume) {
+            disk.reading = false;
+            if let Some((path, work, bytes)) = ready {
+                disk.ready_bytes += bytes;
+                disk.ready.push_back(ReadyJob {
+                    job,
+                    path,
+                    work,
+                    bytes,
+                });
+            }
+        }
+        emit_status(&app, &mut state, false);
+        preparation.wake.notify_all();
+    }
+}
+
 fn prepare_loop<R: Runtime>(app: AppHandle<R>) {
-    lower_priority();
     let Some(root) = cache_dir(&app) else { return };
     let preparation = app.state::<Preparation>();
     {
@@ -605,24 +885,18 @@ fn prepare_loop<R: Runtime>(app: AppHandle<R>) {
     }
     let analysis = app.state::<Analysis>();
     let mut awake = None;
+    let mut priority = None;
     loop {
         // Attend du travail, puis le secteur.
-        let (job, pass, thumbnail_wanted) = {
+        let (picked, pass, pace, thumbnail_wanted) = {
             let mut state = preparation.lock();
             loop {
                 let cache_full =
                     preparation.cache_bytes.load(Ordering::Relaxed) >= CACHE_TARGET_BYTES;
-                let analysing = analysis.stopped().is_none();
-                // Plus de place prévue pour les vignettes : elles se feront à l'affichage. Seules
-                // restent les photos à analyser.
-                while state
-                    .queue
-                    .front()
-                    .is_some_and(|job| cache_full && !(analysing && job.analyse))
-                {
-                    state.queue.pop_front();
+                if cache_full {
+                    state.drop_thumbnails_only(analysis.stopped().is_none());
                 }
-                if state.queue.is_empty() {
+                if !state.has_work() {
                     if state.cache_full != cache_full {
                         state.cache_full = cache_full;
                         emit_status(&app, &mut state, true);
@@ -638,54 +912,84 @@ fn prepare_loop<R: Runtime>(app: AppHandle<R>) {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     continue;
                 }
-                let power = if state.forced { None } else { power_pause() };
+                let power = if state.forced {
+                    None
+                } else {
+                    power_pause(state.on_battery)
+                };
                 if state.power != power || state.cache_full != cache_full {
                     state.power = power;
                     state.cache_full = cache_full;
                     emit_status(&app, &mut state, true);
+                    // Les fils de lecture suivent la même pause.
+                    preparation.wake.notify_all();
                 }
-                if power.is_some() {
+                if power.is_none() && state.busy < state.limit {
+                    if let Some(picked) = state.next() {
+                        state.active += 1;
+                        state.busy += 1;
+                        state.current = picked.job().path.rsplit('/').next().map(str::to_owned);
+                        // Une place s'est libérée dans la lecture d'avance.
+                        preparation.wake.notify_all();
+                        break (picked, state.pass, state.pace, !cache_full);
+                    }
+                } else {
                     awake = None;
-                    state = preparation
-                        .wake
-                        .wait_timeout(state, POWER_CHECK)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .0;
-                    continue;
                 }
-                if let Some(job) = state.queue.pop_front() {
-                    state.active += 1;
-                    break (job, state.pass, !cache_full);
-                }
+                // Batterie, assez de fils au travail, ou disque lent encore en train de lire.
+                state = preparation
+                    .wake
+                    .wait_timeout(state, POWER_CHECK)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
             }
         };
         if awake.is_none() {
             awake = Some(power::StayActive::new());
         }
+        if priority != Some(pace) {
+            priority = Some(pace);
+            set_priority(pace);
+        }
         // Les vignettes demandées par l'écran passent d'abord.
         wait_for_quiet_screen();
-        // Vérifié ici plutôt qu'à la réception de la liste, pour ne pas bloquer l'interface.
-        let (written, outcome) = match app.state::<AllowedRoots>().check(&job.path) {
-            Ok(path) => in_pool(|| prepare_one(&root, &path, &job, thumbnail_wanted, &analysis)),
-            Err(_) => (0, Outcome::Later),
+        let (job, (written, outcome)) = match picked {
+            // Vérifié ici plutôt qu'à la réception de la liste, pour ne pas bloquer l'interface.
+            Picked::Direct(job) => {
+                let result = match app.state::<AllowedRoots>().check(&job.path) {
+                    Ok(path) => {
+                        in_pool(|| prepare_one(&root, &path, &job, thumbnail_wanted, &analysis))
+                    }
+                    Err(_) => (0, Outcome::Later),
+                };
+                (job, result)
+            }
+            Picked::Ready(ReadyJob {
+                job, path, work, ..
+            }) => {
+                let result = in_pool(|| carry_out(&path, &job, work, &analysis));
+                (job, result)
+            }
         };
         preparation
             .cache_bytes
             .fetch_add(written, Ordering::Relaxed);
         let mut state = preparation.lock();
+        state.busy -= 1;
         // Une nouvelle liste est arrivée entre-temps : elle a remis les compteurs à zéro.
         if state.pass != pass {
+            preparation.wake.notify_all();
             continue;
         }
         state.active -= 1;
-        if thumbnail_wanted {
-            state.done = (state.done + 1).min(state.total);
+        state.count(&job, outcome, thumbnail_wanted);
+        let finished = state.active == 0 && !state.has_work();
+        if finished {
+            state.current = None;
         }
-        if job.analyse && outcome == Outcome::Done {
-            state.analysed = (state.analysed + 1).min(state.total);
-        }
-        let finished = state.active == 0 && state.queue.is_empty();
         emit_status(&app, &mut state, finished);
+        // Un autre fil attendait peut-être la fin de la liste, ou une place.
+        preparation.wake.notify_all();
     }
 }
 
@@ -716,21 +1020,38 @@ fn in_pool<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// Fils de préparation : basse priorité (« utility »), sur les cœurs économes quand il y en a.
+/// Fils de préparation : basse priorité, sur les cœurs économes quand il y en a, sauf si
+/// l'utilisateur a demandé d'aller vite.
 #[cfg(target_os = "macos")]
-fn lower_priority() {
+fn set_priority(pace: Pace) {
+    const QOS_CLASS_DEFAULT: u32 = 0x15;
     const QOS_CLASS_UTILITY: u32 = 0x11;
+    const QOS_CLASS_BACKGROUND: u32 = 0x09;
+    let class = match pace {
+        Pace::Discreet => QOS_CLASS_BACKGROUND,
+        Pace::Normal => QOS_CLASS_UTILITY,
+        Pace::Fast => QOS_CLASS_DEFAULT,
+    };
     unsafe extern "C" {
         fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
     }
     // SAFETY : change seulement la priorité du fil courant.
     unsafe {
-        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+        pthread_set_qos_class_self_np(class, 0);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn lower_priority() {}
+fn set_priority(_pace: Pace) {}
+
+/// Photos traitées à la fois. macOS partage de toute façon une grande part du travail entre elles.
+fn workers_for(pace: Pace, cores: usize) -> usize {
+    match pace {
+        Pace::Discreet => 1,
+        Pace::Normal => (cores / 4).clamp(1, 3),
+        Pace::Fast => (cores / 2).clamp(2, 6),
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod power {
@@ -805,70 +1126,105 @@ mod power {
 }
 
 /// Fichier de la bibliothèque : chemin, taille de vignette, puis poids (octets) et date de
-/// modification (ms) relevés au dernier parcours du dossier.
-type Listed = (String, u32, f64, f64);
+/// modification (ms) relevés au dernier parcours du dossier ; enfin, faux si les Réglages écartent
+/// ce fichier de l'analyse.
+type Listed = (String, u32, f64, f64, bool);
 
-/// Remplace la liste à préparer, dans l'ordre de la galerie. `analyse` : analyser aussi les photos.
+/// Remplace la liste à préparer, dans l'ordre de la galerie. `options` : réglages de l'analyse.
 #[tauri::command]
 pub async fn prepare_thumbnails(
     app: AppHandle,
     items: Vec<Listed>,
-    analyse: bool,
+    options: Options,
 ) -> Result<PreparationStatus, String> {
     static LISTS: AtomicU64 = AtomicU64::new(0);
     let pass = LISTS.fetch_add(1, Ordering::SeqCst) + 1;
-    tauri::async_runtime::spawn_blocking(move || start_pass(&app, items, analyse, pass))
+    tauri::async_runtime::spawn_blocking(move || start_pass(&app, items, options, pass))
         .await
         .map_err(|error| error.to_string())
 }
 
-fn start_pass(app: &AppHandle, items: Vec<Listed>, analyse: bool, pass: u64) -> PreparationStatus {
+fn start_pass(
+    app: &AppHandle,
+    items: Vec<Listed>,
+    options: Options,
+    pass: u64,
+) -> PreparationStatus {
     let preparation = app.state::<Preparation>();
     let analysis = app.state::<Analysis>();
-    analysis.enable(analyse);
+    analysis.enable(options.enabled);
+    analysis.want_text(options.text);
     // Aucun fichier n'est touché ici : la comparaison se fait avec ce que le parcours a relevé.
     let known = analysis::store_file(app)
-        .filter(|file| analyse || file.exists())
+        .filter(|file| options.enabled || file.exists())
         .map(|file| analysis.known(&file))
         .unwrap_or_default();
-    let mut listed = HashSet::with_capacity(items.len());
-    let queue: VecDeque<Job> = items
-        .into_iter()
-        .map(|(path, size, bytes, modified)| {
-            let seen = known.get(&path).is_some_and(|state| {
-                state.size == bytes as i64 && state.modified == modified as i64
-            });
-            listed.insert(path.clone());
-            Job {
-                path,
-                size: size.clamp(MIN_SIZE, MAX_SIZE),
-                analyse: !seen,
-            }
-        })
-        .collect();
+    let total = items.len();
+    let mut listed = HashSet::with_capacity(total);
+    let mut queue = VecDeque::new();
+    let mut slow: Vec<SlowDisk> = Vec::new();
+    let (mut to_analyse, mut analysed) = (0, 0);
+    for (rank, (path, size, bytes, modified, wanted)) in items.into_iter().enumerate() {
+        let seen = known
+            .get(&path)
+            .is_some_and(|state| state.size == bytes as i64 && state.modified == modified as i64);
+        to_analyse += usize::from(wanted);
+        analysed += usize::from(wanted && seen);
+        listed.insert(path.clone());
+        let volume = slow_volume(&path).map(str::to_owned);
+        let job = Job {
+            path,
+            size: size.clamp(MIN_SIZE, MAX_SIZE),
+            analyse: wanted && !seen,
+            rank,
+        };
+        match volume {
+            None => queue.push_back(job),
+            Some(volume) => match slow.iter_mut().find(|disk| disk.volume == volume) {
+                Some(disk) => disk.waiting.push_back(job),
+                None => slow.push(SlowDisk {
+                    volume,
+                    waiting: VecDeque::from([job]),
+                    ..SlowDisk::default()
+                }),
+            },
+        }
+    }
     let mut state = preparation.lock();
     if pass < state.pass {
         // Une liste plus récente est déjà en place.
         return status_of(&state, &analysis);
     }
     state.pass = pass;
-    state.total = queue.len();
+    state.total = total;
     state.done = 0;
     state.active = 0;
-    state.analysed = queue.iter().filter(|job| !job.analyse).count();
+    state.to_analyse = to_analyse;
+    state.analysed = analysed;
     state.listed = listed;
     state.queue = queue;
+    state.slow = slow;
     state.cache_full = false;
-    let wanted = std::thread::available_parallelism()
-        .map(|count| count.get() / 4)
-        .unwrap_or(1)
-        .clamp(1, 3);
-    while state.workers < wanted {
+    state.current = None;
+    state.pace = options.pace;
+    state.on_battery = options.on_battery;
+    let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    state.limit = workers_for(options.pace, cores);
+    while state.workers < state.limit {
         state.workers += 1;
         let app = app.clone();
         let _ = std::thread::Builder::new()
             .name("preparation".into())
             .spawn(move || prepare_loop(app));
+    }
+    let volumes: Vec<String> = state.slow.iter().map(|disk| disk.volume.clone()).collect();
+    for volume in volumes {
+        if state.readers.insert(volume.clone()) {
+            let app = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("lecture d'avance".into())
+                .spawn(move || read_loop(app, volume));
+        }
     }
     preparation.wake.notify_all();
     status_of(&state, &analysis)
@@ -1016,7 +1372,115 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             size,
             analyse: true,
+            rank: 0,
         }
+    }
+
+    fn listed(path: &str, rank: usize) -> Job {
+        Job {
+            rank,
+            ..job(Path::new(path), 600)
+        }
+    }
+
+    fn ready(path: &str, rank: usize, bytes: u64) -> ReadyJob {
+        ReadyJob {
+            job: listed(path, rank),
+            path: path.into(),
+            work: Work {
+                key: String::new(),
+                shard: PathBuf::new(),
+                thumbnail_missing: false,
+                analysis: Err(Outcome::Done),
+            },
+            bytes,
+        }
+    }
+
+    #[test]
+    fn un_disque_lent_est_lu_d_avance_sans_faire_attendre_les_autres() {
+        assert_eq!(
+            slow_volume("/Volumes/NAS/Photos/a.jpg"),
+            Some("/Volumes/NAS")
+        );
+        assert_eq!(slow_volume("/Users/lea/a.jpg"), None);
+        assert_eq!(slow_volume("/Volumes/"), None);
+
+        let disk = |volume: &str, ranks: std::ops::Range<usize>| SlowDisk {
+            volume: volume.into(),
+            waiting: ranks
+                .map(|rank| listed(&format!("{volume}/{rank}.jpg"), rank))
+                .collect(),
+            ..SlowDisk::default()
+        };
+        let mut state = PreparationState {
+            queue: VecDeque::from([listed("/Users/lea/50.jpg", 50)]),
+            slow: vec![disk("/Volumes/NAS", 0..30), disk("/Volumes/Disque", 30..40)],
+            ..PreparationState::default()
+        };
+        // Rien n'est encore lu sur les disques lents : le disque du Mac avance.
+        assert_eq!(state.next().unwrap().job().rank, 50);
+        assert!(state.next().is_none() && state.has_work());
+
+        // Chaque disque est lu de son côté, et s'arrête à la limite de fichiers ou d'octets.
+        for rank in 0..AHEAD_FILES {
+            assert_eq!(state.next_to_read("/Volumes/NAS").unwrap().rank, rank);
+            state.slow[0]
+                .ready
+                .push_back(ready("/Volumes/NAS/x.jpg", rank, 10));
+            state.slow[0].ready_bytes += 10;
+        }
+        assert!(state.next_to_read("/Volumes/NAS").is_none());
+        assert_eq!(state.next_to_read("/Volumes/Disque").unwrap().rank, 30);
+        state.slow[1]
+            .ready
+            .push_back(ready("/Volumes/Disque/30.jpg", 30, AHEAD_BYTES));
+        state.slow[1].ready_bytes = AHEAD_BYTES;
+        assert!(state.next_to_read("/Volumes/Disque").is_none());
+
+        // Dans l'ordre de la liste ; prendre un fichier libère une place.
+        assert_eq!(state.next().unwrap().job().rank, 0);
+        assert_eq!(
+            state.next_to_read("/Volumes/NAS").unwrap().rank,
+            AHEAD_FILES
+        );
+        state.power = Some("batterie");
+        assert!(state.next_to_read("/Volumes/NAS").is_none());
+        assert!(state.next_to_read("/Volumes/Absent").is_none());
+    }
+
+    #[test]
+    fn la_lecture_d_avance_s_en_tient_au_debut_et_a_la_fin_des_videos() {
+        let bench = Bench::new("avance");
+        let block = 1024 * 1024;
+        for (name, size, expected) in [
+            ("vide.jpg", 0, 0),
+            ("photo.jpg", 5 * block + 3, 5 * block + 3),
+            ("courte.mov", 2 * block, 2 * block),
+            ("longue.mov", 30 * block, 5 * block),
+        ] {
+            let path = bench.0.join(name);
+            fs::File::create(&path)
+                .unwrap()
+                .set_len(size as u64)
+                .unwrap();
+            assert_eq!(read_ahead(&path).unwrap(), expected as u64, "{name}");
+        }
+        assert!(read_ahead(&bench.0.join("absent.jpg")).is_err());
+    }
+
+    #[test]
+    fn le_rythme_choisit_le_nombre_de_photos_a_la_fois() {
+        let count =
+            |cores| [Pace::Discreet, Pace::Normal, Pace::Fast].map(|pace| workers_for(pace, cores));
+        assert_eq!(count(8), [1, 2, 4]);
+        assert_eq!(count(2), [1, 1, 2]);
+        assert_eq!(count(24), [1, 3, 6]);
+        let options: Options = serde_json::from_str(
+            r#"{"enabled":true,"text":false,"onBattery":true,"pace":"discreet"}"#,
+        )
+        .unwrap();
+        assert!(options.on_battery && options.pace == Pace::Discreet && !options.text);
     }
 
     #[test]

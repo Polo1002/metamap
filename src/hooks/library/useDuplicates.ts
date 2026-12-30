@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type RefObject } from 'react';
 import type { ToastInput } from '../../components/ui/Toaster';
+import { dropActivity, endActivity, reportActivity } from '../../lib/activity';
 import type { MediaItem } from '../../types';
 import type { CopyDetails, MergePlan } from '../../lib/duplicateMerge';
 import { forgetFacts } from '../../lib/duplicateSearch';
@@ -7,7 +8,7 @@ import { READ_WHOLE } from '../../lib/fileIdentity';
 import { formatCount } from '../../lib/format';
 import { sortItems } from '../../lib/library';
 import { putCached, toRecord } from '../../lib/metadataCache';
-import { isDesktopApp, nativeFile, uniteCopies as uniteFiles, type KnownFile, type UniteProblem, type UniteRequest } from '../../platform/desktop';
+import { isDesktopApp, nativeFile, stopDuplicates, uniteCopies as uniteFiles, type KnownFile, type UniteProblem, type UniteRequest } from '../../platform/desktop';
 import type { RecordUndo, UndoEntry } from './useUndoStack';
 
 /**
@@ -21,6 +22,8 @@ export interface MergeStatus {
   /** Copies en trop déjà traitées. */
   done: number;
   total: number;
+  /** Arrêt demandé : le groupe commencé se termine. */
+  stopping?: boolean;
 }
 
 /** Un groupe à réunir, et l'état du fichier gardé avant (application Mac), pour l'annulation. */
@@ -34,13 +37,14 @@ interface DuplicatesOptions {
   itemsRef: RefObject<MediaItem[]>;
   record: RecordUndo;
   undoEntry: (entry: UndoEntry) => boolean;
-  runExclusive: <T>(work: () => Promise<T>) => Promise<T>;
+  runExclusive: <T>(label: string, work: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   updateItems: (update: (previous: MediaItem[]) => MediaItem[]) => void;
   uniteCopies: (plans: readonly MergePlan[]) => { trashed: number; revert: () => void };
 }
 
 const MAX_GROUPS = 32;
 const MAX_BYTES = 256 * 1024 * 1024;
+const ACTIVITY = 'doublons:réunion';
 
 const PROBLEMS: Array<[UniteProblem, string]> = [
   ['different', 'Comparés en entier, certains fichiers ne sont pas identiques : ils sont tous gardés.'],
@@ -77,7 +81,7 @@ export function useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclu
   /** Groupes qui ne sont pas de vrais doublons : reconnus à la dernière comparaison. */
   const [different, setDifferent] = useState<ReadonlySet<string>>(() => new Set());
   const busyRef = useRef(false);
-  const stopRef = useRef(false);
+  const stopRef = useRef(() => {});
 
   /** Le disque a changé la date de ces fichiers : la bibliothèque suit, sans les relire. */
   const followDates = useCallback(
@@ -103,7 +107,7 @@ export function useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclu
       const changed = jobs.filter(({ plan, before }) => before && (plan.modified || plan.created || plan.marks.length > 0));
       if (changed.length === 0) return;
       try {
-        await runExclusive(async () => {
+        await runExclusive('Annulation de la réunion des doublons', async () => {
           const outcomes = await uniteFiles(
             changed.map(({ plan, before }) => ({
               keep: { ...knownFile(plan.keeper), modified: dates.get(plan.keeper.id) ?? plan.keeper.lastModified },
@@ -137,7 +141,14 @@ export function useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclu
     async (jobs: readonly MergeJob[]): Promise<void> => {
       if (busyRef.current || jobs.length === 0) return;
       busyRef.current = true;
-      stopRef.current = false;
+      const controller = new AbortController();
+      const { signal } = controller;
+      const stop = () => {
+        controller.abort();
+        if (isDesktopApp) void stopDuplicates().catch(() => undefined);
+        setStatus((current) => current && { ...current, stopping: true });
+      };
+      stopRef.current = stop;
       const total = jobs.reduce((sum, { plan }) => sum + plan.extras.length, 0);
       const united: MergeJob[] = [];
       const dates = new Map<string, number>();
@@ -147,14 +158,29 @@ export function useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclu
       try {
         if (!isDesktopApp) united.push(...jobs);
         else {
-          setStatus({ done: 0, total });
-          await runExclusive(async () => {
+          const show = (done: number) => {
+            setStatus({ done, total, stopping: signal.aborted });
+            reportActivity(ACTIVITY, {
+              kind: 'merge',
+              title: 'Réunion des doublons',
+              unit: ['copie', 'copies'],
+              done,
+              total,
+              note: signal.aborted ? 'Arrêt…' : undefined,
+              facts: [['Groupes laissés en place', left.toLocaleString('fr-FR')]],
+              stop,
+            });
+          };
+          show(0);
+          await runExclusive('Réunion des doublons', async () => {
             let done = 0;
             for (const batch of inBatches(jobs)) {
-              if (stopRef.current) break;
+              if (signal.aborted) break;
               const outcomes = await uniteFiles(batch.map(({ plan }) => requestFor(plan)));
               batch.forEach((job, index) => {
                 const { problem, message, modified } = outcomes[index];
+                // Pas commencé : ni une erreur, ni un groupe à vérifier.
+                if (problem === 'stopped') return;
                 done += job.plan.extras.length;
                 if (problem) {
                   problems.add(problem);
@@ -166,13 +192,16 @@ export function useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclu
                   dates.set(job.plan.keeper.id, modified);
                 }
               });
-              setStatus({ done, total });
+              show(done);
             }
-          });
+          }, signal);
         }
       } catch (error) {
-        console.error(error);
-        failed = true;
+        // Arrêtée pendant qu'elle attendait la fin d'une lecture : rien n'avait commencé.
+        if (!signal.aborted) {
+          console.error(error);
+          failed = true;
+        }
       }
 
       // Même après une erreur ou un arrêt : ce qui a été vérifié et reporté est terminé.
@@ -200,15 +229,20 @@ export function useDuplicates({ notifyRef, itemsRef, record, undoEntry, runExclu
               .join(' ') || undefined,
         });
       }
+      if (united.length + left > 0) endActivity(ACTIVITY, signal.aborted ? 'stopped' : 'finished');
+      else dropActivity(ACTIVITY);
+      if (signal.aborted) {
+        const remaining = jobs.length - united.length - left;
+        notifyRef.current({ tone: 'info', title: 'Réunion des doublons arrêtée', description: remaining > 0 ? `${formatCount(remaining, 'groupe n’a pas été touché', 'groupes n’ont pas été touchés')}.` : undefined });
+      }
       busyRef.current = false;
+      stopRef.current = () => {};
       setStatus(null);
     },
     [followDates, giveBack, notifyRef, record, runExclusive, undoEntry, uniteCopies],
   );
 
-  const stop = useCallback(() => {
-    stopRef.current = true;
-  }, []);
+  const stop = useCallback(() => stopRef.current(), []);
 
   return { status, different, merge, stop };
 }

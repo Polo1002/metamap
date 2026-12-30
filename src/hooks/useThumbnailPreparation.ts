@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import type { MediaItem } from '../types';
+import type { AnalysisOptions, MediaItem } from '../types';
+import { dropActivity, endActivity, reportActivity } from '../lib/activity';
+import { formatCount, formatNumber } from '../lib/format';
 import { createPace } from '../lib/readingPace';
 import { preparationList, preparationOrder } from '../lib/thumbnailPlan';
 import { prepareInBackground } from '../lib/thumbnails';
@@ -31,8 +33,49 @@ const SEARCH_AGAIN_EVERY = 250;
 const listeners = new Set<() => void>();
 let listening = false;
 
+const WAITING: Record<string, string> = {
+  batterie: 'Attend que le Mac soit branché.',
+  "économie d'énergie": 'Attend la fin du mode économie d’énergie.',
+  arrêtée: 'En pause.',
+  'enregistrement impossible': 'Les résultats n’ont pas pu être enregistrés.',
+  indisponible: 'Les outils d’analyse de macOS ne répondent pas.',
+};
+
+/** Panneau Activité : analyse et vignettes, tant qu'il en reste. */
+function report({ done, total, paused, analysis }: PreparationStatus) {
+  if (analysis.running && analysis.done < analysis.total && analysis.paused !== 'arrêtée') {
+    const facts: Array<[string, string]> = [['En même temps', formatCount(analysis.workers, 'fichier')]];
+    if (analysis.ahead > 0) facts.push(['Lus d’avance', formatCount(analysis.ahead, 'fichier')]);
+    if (analysis.skipped > 0) facts.push(['Écartés (réglages)', formatNumber(analysis.skipped, 0)]);
+    reportActivity('analyse', {
+      kind: 'analysis',
+      title: 'Analyse des photos',
+      unit: ['fichier', 'fichiers'],
+      done: analysis.done,
+      total: analysis.total,
+      state: analysis.paused ? 'paused' : 'running',
+      note: analysis.paused ? WAITING[analysis.paused] : undefined,
+      current: analysis.current ?? undefined,
+      facts,
+    });
+  } else endActivity('analyse', analysis.done < analysis.total ? 'stopped' : 'finished');
+
+  // En attente (batterie…), rien à en dire : les vignettes se font de toute façon à l'affichage.
+  if (analysis.running && done < total && !paused) {
+    reportActivity('vignettes', {
+      kind: 'thumbnails',
+      title: 'Préparation des vignettes',
+      unit: ['vignette', 'vignettes'],
+      done,
+      total,
+    });
+  } else if (done >= total) endActivity('vignettes', 'finished');
+  else dropActivity('vignettes');
+}
+
 function setStatus(next: PreparationStatus) {
   const { done, total, paused, running } = next.analysis;
+  report(next);
   if (!running || paused !== null) pace = null;
   else if (pace?.total !== total) pace = { total, advance: createPace(total) };
   status = { ...next, remaining: pace?.advance(done, Date.now()) };
@@ -63,8 +106,23 @@ export function useAnalysisVersion(): number {
   return useSyncExternalStore(subscribe, () => analysisVersion);
 }
 
-/** `paused` : pendant un import, la préparation attend qu'il soit fini. `analyse` : analyser aussi les photos. */
-export function useThumbnailPreparation(library: readonly MediaItem[], first: readonly MediaItem[], paused: boolean, analyse: boolean) {
+/** Les résultats de l'analyse viennent de changer autrement qu'en avançant : tout ce qui en dépend les redemande. */
+export function refreshAnalysis() {
+  analysisVersion++;
+  for (const listener of listeners) listener();
+}
+
+interface PreparationSettings {
+  /** Analyser aussi les photos. */
+  enabled: boolean;
+  options: AnalysisOptions;
+  /** Dossiers que l'analyse ne regarde pas, et dossiers racines à passer d'abord. */
+  unanalysed: readonly string[];
+  order: readonly string[];
+}
+
+/** `paused` : pendant un import, la préparation attend qu'il soit fini. */
+export function useThumbnailPreparation(library: readonly MediaItem[], first: readonly MediaItem[], paused: boolean, { enabled, options, unanalysed, order }: PreparationSettings) {
   useEffect(() => {
     if (paused) return;
     if (!isDesktopApp) {
@@ -74,11 +132,12 @@ export function useThumbnailPreparation(library: readonly MediaItem[], first: re
     // Abonné dès le départ : l'état arrive même si les Réglages ne sont pas ouverts.
     const unsubscribe = subscribe(() => undefined);
     const timer = setTimeout(() => {
-      prepareThumbnails(preparationList(library, first), analyse).then(setStatus, () => undefined);
+      const { text, videos, onBattery, pace } = options;
+      prepareThumbnails(preparationList(library, first, { videos, unanalysed, order }), { enabled, text, onBattery, pace }).then(setStatus, () => undefined);
     }, PREPARE_DELAY_MS);
     return () => {
       clearTimeout(timer);
       unsubscribe();
     };
-  }, [library, first, paused, analyse]);
+  }, [library, first, paused, enabled, options, unanalysed, order]);
 }

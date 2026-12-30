@@ -52,6 +52,7 @@ pub fn run() {
             copy::cancel_copy,
             duplicates::describe_copies,
             duplicates::unite_copies,
+            duplicates::stop_duplicates,
             files::launch_paths,
             files::save_text_file,
             files::identify_files,
@@ -82,6 +83,9 @@ pub fn run() {
             analysis::clear_analysis,
             analysis::search_analysis,
             analysis::photo_analysis,
+            analysis::files_to_sort,
+            analysis::retry_unreadable,
+            analysis::forget_analysed,
         ])
         .build(tauri::generate_context!())
         .expect("MetaMap n’a pas pu démarrer")
