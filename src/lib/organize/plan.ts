@@ -9,9 +9,11 @@ import type { FolderNames } from './reserved';
 /**
  * Prépare le rangement d'un dossier réservé aux photos : quels fichiers vont où. Rien n'est déplacé
  * ici. Les noms de fichiers ne changent jamais, et les noms de dossiers se lisent partout :
- * « 2026/2026-12-28 Corbeil-Essonnes », « 2026/2026-12 » pour les jours où il y a peu de photos.
+ * « 2026/2026-12/2026-12-28 Corbeil-Essonnes ». Les jours où il y a peu de photos restent dans le
+ * dossier du mois, « 2026/2026-12 ».
  */
 
+/** day : un dossier par mois, avec ses jours dedans ; month : les mois seulement. */
 export type OrganizeMode = 'day' | 'month';
 
 /** En dessous, un jour n'a pas son propre dossier : ses photos vont dans celui du mois. */
@@ -42,6 +44,8 @@ export interface PlannedFolder {
   /** « 2026-12-28 », ou « 2026-12 » : sert aussi à retrouver le nom choisi par l'utilisateur. */
   key: string;
   year: string;
+  /** « 2026-12 » */
+  month: string;
   /** Texte après la date (lieu, ou nom choisi) ; vide s'il n'y en a pas. */
   title: string;
   rel: string;
@@ -112,8 +116,11 @@ const DATED_NAME = /^(19|20)\d{2}(\d{2}){0,2}(?!\d)[^\p{L}]*\p{L}{2}/u;
 /** Dossier dont le nom, ou celui d'un dossier parent, dit déjà quand et quoi : le ranger éclaterait un album. */
 export const isAlreadySorted = (rel: string) => rel.split('/').some((name) => isNamedByUser(name) && DATED_NAME.test(name.normalize('NFC')));
 
-/** « 2026/2026-07-15 Anniversaire » : jour déjà rangé, par MetaMap ou à la main. */
-const DAY_FOLDER = /^(\d{4})\/(\1-\d{2}-\d{2}) (.+)$/;
+/**
+ * « 2026/2026-07/2026-07-15 Anniversaire », ou directement dans l'année : jour déjà rangé, par
+ * MetaMap ou à la main. Il reste où il est, et les nouvelles photos de ce jour l'y rejoignent.
+ */
+const DAY_FOLDER = /^(\d{4})\/(?:\1-\d{2}\/)?(\1-\d{2}-\d{2}) (.+)$/;
 
 interface Shot {
   dir: string;
@@ -238,9 +245,13 @@ export function planOrganize({ listing, items, mode, cities, included = new Set(
     // Le lieu nomme un jour ; un mois en compte trop pour qu'un seul nom soit juste.
     const existing = dayFolders.get(key);
     const suggested = key.length === 10 && !existing ? placeTitle(list.flatMap((shot) => shot.items), cities) : '';
-    const title = existing?.title ?? safeFolderText(titles.get(key) ?? suggested);
+    // Le dossier d'un mois qui contient des jours garde son nom simple : les jours suivants doivent le retrouver.
+    const container = mode === 'day' && key.length === 7;
+    const title = existing?.title ?? (container ? '' : safeFolderText(titles.get(key) ?? suggested));
     const year = key.slice(0, 4);
-    const rel = existing?.rel ?? `${year}/${title ? `${key} ${title}` : key}`;
+    const month = key.slice(0, 7);
+    const parent = key === month ? year : `${year}/${month}`;
+    const rel = existing?.rel ?? `${parent}/${title ? `${key} ${title}` : key}`;
     // Un dossier masqué ferait disparaître les photos de la galerie.
     const hidden = excluded.some((dir) => isUnder(fold(rel), fold(dir)));
     const names = taken.get(fold(rel)) ?? new Set<string>();
@@ -267,7 +278,7 @@ export function planOrganize({ listing, items, mode, cities, included = new Set(
         }),
       );
     }
-    if (groups.length > 0) folders.push({ key, year, title, rel, existing: existing !== undefined, groups, files: groups.reduce((sum, group) => sum + group.length, 0) });
+    if (groups.length > 0) folders.push({ key, year, month, title, rel, existing: existing !== undefined, groups, files: groups.reduce((sum, group) => sum + group.length, 0) });
   }
 
   return { folders, kept, staying, inPlace, files: folders.reduce((sum, folder) => sum + folder.files, 0) };

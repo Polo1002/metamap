@@ -295,7 +295,7 @@ test('rangement en vrais dossiers', async (t) => {
     await capture('12-rangement-confirmer');
     await dialog.getByRole('button', { name: 'Ranger' }).click();
     await page.getByText('10 fichiers rangés dans « Téléphone »').waitFor();
-    const day = 'Téléphone/2026/2026-07-14 Fête nationale Lyon';
+    const day = 'Téléphone/2026/2026-07/2026-07-14 Fête nationale Lyon';
     const files = await disk();
     assert.equal(files.length, START.length);
     for (const name of ['IMG_0001.JPG', 'IMG_0001.AAE', 'IMG_0008.JPG']) assert.ok(files.includes(`${day}/${name}`), name);
@@ -339,7 +339,7 @@ test('rangement en vrais dossiers', async (t) => {
     await page.evaluate(() => (window.fauxMac.coupure = true));
     await page.getByRole('button', { name: 'Ranger…' }).click();
     await page.getByRole('dialog', { name: 'Ranger 11 fichiers ?' }).getByRole('button', { name: 'Ranger' }).click();
-    const day = 'Téléphone/2026/2026-07-14 Lyon';
+    const day = 'Téléphone/2026/2026-07/2026-07-14 Lyon';
     await page.waitForFunction((path) => window.fauxMac.disque().includes(path), `${day}/IMG_0002.MOV`);
     assert.deepEqual(await favorites(), [`Photos/${PHONE}/IMG_0003.JPG`]);
     await page.reload();
@@ -358,14 +358,14 @@ test('rangement en vrais dossiers', async (t) => {
     await page.getByRole('button', { name: 'Ranger…' }).first().click();
     await page.getByRole('listitem').filter({ hasText: 'Téléphone' }).getByRole('button', { name: 'Ranger…' }).click();
     await page.getByText('1 fichier dans 1 dossier').waitFor();
-    await page.getByText('vers votre dossier de ce jour').waitFor();
+    await page.getByText('vers votre dossier de ce jour, dans 2026/2026-07', { exact: false }).waitFor();
     // Le dossier existe déjà : son nom ne se change pas ici, et il n'est pas proposé comme dossier à ranger.
     assert.equal(await page.getByRole('textbox', { name: 'Nom du dossier 2026-07-14' }).count(), 0);
     assert.equal(await page.getByRole('switch').count(), 1);
     await capture('15-rangement-ajout');
     await page.getByRole('button', { name: 'Ranger…' }).click();
     await page.getByRole('dialog', { name: 'Ranger 1 fichier ?' }).getByRole('button', { name: 'Ranger' }).click();
-    await page.waitForFunction((path) => window.fauxMac.disque().includes(path), `Téléphone/2026/2026-07-14 Lyon/${late}`);
+    await page.waitForFunction((path) => window.fauxMac.disque().includes(path), `Téléphone/2026/2026-07/2026-07-14 Lyon/${late}`);
     await page.getByRole('button', { name: 'Ranger…' }).first().click();
     await page.getByRole('listitem').filter({ hasText: 'Téléphone' }).getByRole('button', { name: 'Ranger…' }).click();
     await page.getByText('Rien à déplacer. Pour ranger aussi un de vos dossiers nommés').waitFor();
